@@ -63,6 +63,7 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
       track(lidParts.lid);
       if (lidParts.boxHinge) track(lidParts.boxHinge);
       if (lidParts.boxLatch) track(lidParts.boxLatch);
+      if (lidParts.boxMagnet) track(lidParts.boxMagnet);
     }
     const base = track(m.Manifold.union(shell, floor));
     const withDividers = dividers ? track(m.Manifold.union(base, track(dividers))) : base;
@@ -73,7 +74,7 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
       track(tongueCut);
       carved = track(m.Manifold.difference(withDividers, tongueCut));
     }
-    const extras = [lidParts?.boxHinge, lidParts?.boxLatch].filter((x): x is Manifold => !!x);
+    const extras = [lidParts?.boxHinge, lidParts?.boxLatch, lidParts?.boxMagnet].filter((x): x is Manifold => !!x);
     const box = extras.length ? track(m.Manifold.union([carved, ...extras])) : carved;
 
     const status = box.status();

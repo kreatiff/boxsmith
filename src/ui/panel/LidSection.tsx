@@ -8,6 +8,12 @@ const LATCH_MODES = [
   ['two', 'Two'],
 ] as const;
 
+const MAGNET_MODES = [
+  ['none', 'No magnets'],
+  ['one', 'One'],
+  ['two', 'Two'],
+] as const;
+
 const MODES = [
   ['none', 'No lid'],
   ['friction', 'Friction'],
@@ -22,7 +28,7 @@ export function LidSection() {
   const built = result?.lid ?? null;
   const setView = useViewStore((s) => s.set);
   const patch = (p: Partial<typeof lid>) => set('lid', { ...lid, ...p });
-  const notes = warnings.filter((w) => w.id.startsWith('lid-') || w.id.startsWith('hinge-') || w.id.startsWith('latch-'));
+  const notes = warnings.filter((w) => w.id.startsWith('lid-') || w.id.startsWith('hinge-') || w.id.startsWith('latch-') || w.id.startsWith('magnet-'));
 
   return (
     <>
@@ -81,6 +87,35 @@ export function LidSection() {
                 <NumberField label="Distance from middle" value={lid.latch.offset} onChange={(v) => patch({ latch: { ...lid.latch, offset: v } })} min={5} max={300} step={1} hint="How far each latch sits from the centre of the front wall." />
               )}
               <NumberField label="Arm length" value={lid.latch.armLength} onChange={(v) => patch({ latch: { ...lid.latch, armLength: v } })} min={5} max={30} step={1} hint="Longer arms flex more easily and last longer. Pull the tab out to release." />
+            </>
+          )}
+        </>
+      )}
+      {lid.mode !== 'none' && (
+        <>
+          <div className="subhead">Magnets (front wall)</div>
+          <div className="segmented" role="radiogroup" aria-label="Magnets">
+            {MAGNET_MODES.map(([m, label]) => (
+              <button
+                key={m}
+                role="radio"
+                aria-checked={lid.magnet.mode === m}
+                className={lid.magnet.mode === m ? 'on' : ''}
+                onClick={() => patch({ magnet: { ...lid.magnet, mode: m } })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {lid.magnet.mode === 'none' && <p className="hint">Disc magnets glued into pockets in the lid and in a wedge inside the front wall pull the lid shut.</p>}
+          {lid.magnet.mode !== 'none' && (
+            <>
+              <NumberField label="Magnet diameter" value={lid.magnet.diameter} onChange={(v) => patch({ magnet: { ...lid.magnet, diameter: v } })} min={3} max={15} step={0.5} />
+              <NumberField label="Magnet thickness" value={lid.magnet.thickness} onChange={(v) => patch({ magnet: { ...lid.magnet, thickness: v } })} min={1} max={6} step={0.5} />
+              <NumberField label="Pocket clearance" value={lid.magnet.clearance} onChange={(v) => patch({ magnet: { ...lid.magnet, clearance: v } })} min={0} max={0.5} step={0.05} hint="Extra width of the pocket. 0.1 gives a snug fit; glue the magnets in with matching polarity." />
+              {lid.magnet.mode === 'two' && (
+                <NumberField label="Distance from middle" value={lid.magnet.offset} onChange={(v) => patch({ magnet: { ...lid.magnet, offset: v } })} min={5} max={300} step={1} />
+              )}
             </>
           )}
         </>

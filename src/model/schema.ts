@@ -58,6 +58,20 @@ export const LatchSchema = z.object({
 });
 export type Latch = z.infer<typeof LatchSchema>;
 
+export const MagnetSchema = z.object({
+  /** Magnet pockets on the front wall: a pocket in the lid plate and a matching one in a wedge inside the box. */
+  mode: z.enum(['none', 'one', 'two']).default('none'),
+  /** Magnet diameter, mm (6 mm discs are common). */
+  diameter: z.number().min(3).max(15).default(6),
+  /** Magnet thickness, mm. */
+  thickness: z.number().min(1).max(6).default(2),
+  /** Extra width of the pocket so the magnet fits, mm. */
+  clearance: z.number().min(0).max(0.5).default(0.1),
+  /** Two magnets only: distance of each from the middle of the front wall, mm. */
+  offset: z.number().min(5).max(300).default(30),
+});
+export type Magnet = z.infer<typeof MagnetSchema>;
+
 export const LidSchema = z.object({
   mode: z.enum(['none', 'friction', 'hinged']).default('none'),
   /** Lid plate thickness, mm. */
@@ -71,6 +85,7 @@ export const LidSchema = z.object({
   /** Hinge segments along the back wall (odd; lid ends, box middle). */
   knuckles: z.number().int().min(3).max(7).default(3),
   latch: LatchSchema.default(LatchSchema.parse({})),
+  magnet: MagnetSchema.default(MagnetSchema.parse({})),
 });
 export type Lid = z.infer<typeof LidSchema>;
 

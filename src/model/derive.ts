@@ -45,6 +45,8 @@ export type DerivedLid = {
   lip: null | { height: number; clearance: number };
   /** Snap latches on the front wall; xs are centre positions (mm from the middle). Null when off. */
   latch: null | { xs: number[]; width: number; armLength: number };
+  /** Magnet pockets on the front wall; xs are centre positions. Null when off. */
+  magnet: null | { xs: number[]; pocketR: number; boxDepth: number; lidDepth: number; wedge: number; wedgeH: number };
   /** Null when there is no hinge (mode ≠ hinged or it does not fit). */
   hinge: null | { len: number; knuckles: number; pinR: number; barrelR: number };
 };
@@ -56,7 +58,7 @@ function resolveLid(
   d: { outerW: number; innerMin: number; rOuter: number; wall: number; floor: number; rimZ: number; flatWalls: boolean; rimStyle: string; lipSize: number; lipClearance: number },
   warn: (id: string, msg: string) => void,
 ): DerivedLid {
-  const none: DerivedLid = { mode: 'none', thickness: lid.thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH: 0, ribT: 0, lip: null, latch: null, hinge: null };
+  const none: DerivedLid = { mode: 'none', thickness: lid.thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH: 0, ribT: 0, lip: null, latch: null, magnet: null, hinge: null };
   if (lid.mode === 'none') return none;
   if (!d.flatWalls) {
     warn('lid-unsupported', 'A lid needs all four walls at the same height.');
@@ -75,6 +77,11 @@ function resolveLid(
   }
   // The groove on the underside of a lid for a stacking lip must leave 0.8 mm of plate above it.
   let thickness = lid.thickness;
+  const magnet = resolveMagnet(lid.magnet, d, warn);
+  if (magnet && thickness < magnet.lidDepth + 0.8) {
+    thickness = magnet.lidDepth + 0.8;
+    warn('magnet-thick', `Lid thickness raised to ${thickness.toFixed(1)} mm to fit the magnet pockets.`);
+  }
   if (lip && thickness < lip.height + 0.8) {
     thickness = lip.height + 0.8;
     warn('lid-thick', `Lid thickness raised to ${thickness.toFixed(1)} mm to fit the stacking-lip groove.`);
@@ -99,7 +106,41 @@ function resolveLid(
     }
   }
   const latch = resolveLatch(lid.latch, d, warn);
-  return { mode, thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH, ribT, lip, latch, hinge };
+  return { mode, thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH, ribT, lip, latch, magnet, hinge };
+}
+
+function resolveMagnet(
+  mg: BoxParams['lid']['magnet'],
+  d: { outerW: number; innerMin: number; rOuter: number; wall: number; floor: number; rimZ: number },
+  warn: (id: string, msg: string) => void,
+): DerivedLid['magnet'] {
+  if (mg.mode === 'none') return null;
+  const pocketR = mg.diameter / 2 + mg.clearance;
+  const wedge = 2 * pocketR + 3.2; // how far the wedge reaches in from the wall, and its width
+  const boxDepth = mg.thickness + 0.1;
+  const lidDepth = mg.thickness + 0.1;
+  const wedgeH = boxDepth + 0.8; // wedge height at the wall, below the rim
+  if (d.rimZ - d.floor < wedgeH + wedge + 1) {
+    warn('magnet-short', 'The box is too short for magnet pockets under the lid — no magnets.');
+    return null;
+  }
+  if (d.innerMin < wedge + 10) {
+    warn('magnet-small', 'The box is too narrow for magnet pockets — no magnets.');
+    return null;
+  }
+  const straight = d.outerW - 2 * d.rOuter;
+  const room = straight / 2 - 1 - wedge / 2;
+  if (room < 0) {
+    warn('magnet-small', 'The front wall is too short for magnet pockets — widen the box or reduce the corner radius.');
+    return null;
+  }
+  let xs = [0];
+  if (mg.mode === 'two') {
+    const off = Math.min(mg.offset, room);
+    if (off < wedge / 2 + 1) warn('magnet-small', 'Not enough room for two magnets on the front wall — using one in the middle.');
+    else xs = [-off, off];
+  }
+  return { xs, pocketR, boxDepth, lidDepth, wedge, wedgeH };
 }
 
 /** Snap-latch geometry constants (mm). The geometry module uses the same numbers. */

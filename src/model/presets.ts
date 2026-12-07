@@ -83,7 +83,7 @@ export const DESIGN_PRESETS: DesignPreset[] = [
       cornerRadius: 6,
       walls: { front: { mode: 'flat', height: 40 }, right: { mode: 'flat', height: 40 }, back: { mode: 'flat', height: 40 }, left: { mode: 'flat', height: 40 } },
       rim: { style: 'rounded', size: 0.8, clearance: 0.2 },
-      lid: { mode: 'hinged', thickness: 2, clearance: 0.2, pinDiameter: 1.75, pinClearance: 0.25, knuckles: 3, latch: { mode: 'one', width: 12, offset: 30, armLength: 10 } },
+      lid: { mode: 'hinged', thickness: 2, clearance: 0.2, pinDiameter: 1.75, pinClearance: 0.25, knuckles: 3, latch: { mode: 'one', width: 12, offset: 30, armLength: 10 }, magnet: { mode: 'none', diameter: 6, thickness: 2, clearance: 0.1, offset: 30 } },
     },
   },
   {
@@ -97,7 +97,21 @@ export const DESIGN_PRESETS: DesignPreset[] = [
       cornerRadius: 6,
       walls: { front: { mode: 'flat', height: 35 }, right: { mode: 'flat', height: 35 }, back: { mode: 'flat', height: 35 }, left: { mode: 'flat', height: 35 } },
       rim: { style: 'lip', size: 1.5, clearance: 0.2 },
-      lid: { mode: 'hinged', thickness: 2.5, clearance: 0.2, pinDiameter: 1.75, pinClearance: 0.25, knuckles: 3, latch: { mode: 'two', width: 12, offset: 30, armLength: 10 } },
+      lid: { mode: 'hinged', thickness: 2.5, clearance: 0.2, pinDiameter: 1.75, pinClearance: 0.25, knuckles: 3, latch: { mode: 'two', width: 12, offset: 30, armLength: 10 }, magnet: { mode: 'none', diameter: 6, thickness: 2, clearance: 0.1, offset: 30 } },
+    },
+  },
+  {
+    id: 'magnet-lid',
+    label: 'Magnet-closure box',
+    params: {
+      width: 100,
+      depth: 70,
+      wallThickness: 2,
+      floorThickness: 2,
+      cornerRadius: 6,
+      walls: { front: { mode: 'flat', height: 40 }, right: { mode: 'flat', height: 40 }, back: { mode: 'flat', height: 40 }, left: { mode: 'flat', height: 40 } },
+      rim: { style: 'rounded', size: 0.8, clearance: 0.2 },
+      lid: { mode: 'hinged', thickness: 2.8, clearance: 0.2, pinDiameter: 1.75, pinClearance: 0.25, knuckles: 3, latch: { mode: 'none', width: 12, offset: 30, armLength: 10 }, magnet: { mode: 'two', diameter: 6, thickness: 2, clearance: 0.1, offset: 25 } },
     },
   },
   {

@@ -12,6 +12,8 @@ export type LidParts = {
   boxHinge: Manifold | null;
   /** Latch ridges on the box's front wall (null without latches). */
   boxLatch: Manifold | null;
+  /** Wedges with magnet pockets on the inside of the box's front wall (null without magnets). */
+  boxMagnet: Manifold | null;
   hinge: HingeInfo | null;
 };
 
@@ -59,6 +61,22 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
   };
 
   try {
+  // Extrude a (y, z) polygon along X between xa and xb.
+  const prism = (pts: [number, number][], xa: number, xb: number) => {
+    let area = 0;
+    pts.forEach((q, i) => {
+      const n = pts[(i + 1) % pts.length];
+      area += q[0] * n[1] - n[0] * q[1];
+    });
+    const cs = m.CrossSection.ofPolygons([area < 0 ? [...pts].reverse() : pts]);
+    const e = m.Manifold.extrude(cs, xb - xa);
+    cs.delete();
+    const r = e.rotate([90, 0, 90]);
+    e.delete();
+    const out = r.translate([xa, 0, 0]);
+    r.delete();
+    return track(out);
+  };
     let plate = track(extrudeRing(0, null, t, h));
     if (L.lip) {
       // Groove on the underside that receives the box's stacking-lip tongue (same footprint as the box's own bottom groove).
@@ -81,9 +99,19 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
         const keep = track(m.Manifold.cube([fp.halfW * 4, fp.halfD * 4, h * 4], true).translate([0, limit - fp.halfD * 2, 0]));
         rib = track(m.Manifold.intersection(rib, keep));
       }
+      if (L.magnet) {
+        // Keep the rib clear of the magnet wedges inside the front wall.
+        const mg = L.magnet;
+        const y0 = -fp.halfD + d.wall;
+        for (const cx of mg.xs) {
+          const cut = prism([[y0 - 1, h - 20], [y0 + mg.wedge + 1.5, h - 20], [y0 + mg.wedge + 1.5, h + 1], [y0 - 1, h + 1]], cx - mg.wedge / 2 - 1, cx + mg.wedge / 2 + 1);
+          rib = track(m.Manifold.difference(rib, cut));
+        }
+      }
       parts.push(rib);
     }
 
+    const lidPocketCuts: Manifold[] = [];
     let boxHinge: Manifold | null = null;
     let hinge: HingeInfo | null = null;
     const lidParts = [...parts];
@@ -132,6 +160,31 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
       boxHinge = m.Manifold.difference(boxHingeRaw, hole);
     }
 
+    let boxMagnet: Manifold | null = null;
+    if (L.magnet) {
+      const mg = L.magnet;
+      const y0 = -fp.halfD + d.wall; // inner face of the front wall
+      const wedges: Manifold[] = [];
+      for (const cx of mg.xs) {
+        const xa = cx - mg.wedge / 2;
+        const xb = cx + mg.wedge / 2;
+        // Wedge under the rim, 45° underneath so it prints without support; the pocket opens upward.
+        let wedge = prism(
+          [[y0 - 0.3, h], [y0 + mg.wedge, h], [y0 + mg.wedge, h - mg.wedgeH], [y0 - 0.3, h - mg.wedgeH - mg.wedge]],
+          xa,
+          xb,
+        );
+        const cy = y0 + mg.wedge / 2;
+        const pocket = track(m.Manifold.cylinder(mg.boxDepth + 1, mg.pocketR, mg.pocketR, SEGMENTS).translate([cx, cy, h - mg.boxDepth]));
+        wedge = track(m.Manifold.difference(wedge, pocket));
+        wedges.push(wedge);
+        // Matching pocket in the underside of the lid plate.
+        const lidPocket = track(m.Manifold.cylinder(mg.lidDepth + 1, mg.pocketR, mg.pocketR, SEGMENTS).translate([cx, cy, h - 1]));
+        lidPocketCuts.push(lidPocket);
+      }
+      boxMagnet = m.Manifold.union(wedges);
+    }
+
     let boxLatch: Manifold | null = null;
     if (L.latch) {
       const { xs, width, armLength } = L.latch;
@@ -142,22 +195,6 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
       const hookH = 1.6;
       const zr = zb + hookH + LATCH.slack; // underside of the ridge
       const tip = yo - LATCH.ridge + LATCH.engage;
-      // Extrude a (y, z) polygon along X between xa and xb.
-      const prism = (pts: [number, number][], xa: number, xb: number) => {
-        let area = 0;
-        pts.forEach((q, i) => {
-          const n = pts[(i + 1) % pts.length];
-          area += q[0] * n[1] - n[0] * q[1];
-        });
-        const cs = m.CrossSection.ofPolygons([area < 0 ? [...pts].reverse() : pts]);
-        const e = m.Manifold.extrude(cs, xb - xa);
-        cs.delete();
-        const r = e.rotate([90, 0, 90]);
-        e.delete();
-        const out = r.translate([xa, 0, 0]);
-        r.delete();
-        return track(out);
-      };
       const ridges: Manifold[] = [];
       for (const cx of xs) {
         const xa = cx - width / 2;
@@ -175,8 +212,14 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
       boxLatch = m.Manifold.union(ridges);
     }
 
-    const lid = m.Manifold.union(lidParts);
-    return { lid, boxHinge, boxLatch, hinge };
+    let lid = m.Manifold.union(lidParts);
+    if (lidPocketCuts.length) {
+      const cutAll = track(m.Manifold.union(lidPocketCuts));
+      const cut = m.Manifold.difference(lid, cutAll);
+      lid.delete();
+      lid = cut;
+    }
+    return { lid, boxHinge, boxLatch, boxMagnet, hinge };
   } finally {
     for (const x of owned) x.delete();
   }

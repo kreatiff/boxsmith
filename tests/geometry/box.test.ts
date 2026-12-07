@@ -658,6 +658,82 @@ describe('lid latches', () => {
   });
 });
 
+describe('lid magnets', () => {
+  const base = { width: 100, depth: 70, wallThickness: 2, floorThickness: 2, cornerRadius: 6, walls: flat(40), rim: { style: 'rounded', size: 0.8, clearance: 0.2 } } as const;
+  const mag = (mode: 'one' | 'two', over: Partial<BoxParams['lid']['magnet']> = {}, lidMode: 'friction' | 'hinged' = 'hinged'): BoxParams['lid'] => ({
+    ...DEFAULT_PARAMS.lid,
+    mode: lidMode,
+    magnet: { ...DEFAULT_PARAMS.lid.magnet, mode, ...over },
+  });
+  const toM = (pos: Float32Array, idx: Uint32Array) => m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: pos, triVerts: idx }));
+  const closed = (r: ReturnType<typeof buildBox>) => toM(r.lid!.positions, r.lid!.indices).rotate([180, 0, 0]).translate([0, r.lid!.ty, r.lid!.tz]);
+  const disc = (x: number, y: number, z: number, h: number) => m.Manifold.cylinder(h, 3, 3, 48).translate([x, y, z]);
+
+  it('adds a wedge with a pocket to the box and a pocket to the lid; they line up', () => {
+    const plain = buildBox(m, make({ ...base, lid: { ...DEFAULT_PARAMS.lid, mode: 'hinged' } }));
+    const r = buildBox(m, make({ ...base, lid: mag('one') }));
+    const box = toM(r.positions, r.indices);
+    expect(r.stats.volume).toBeGreaterThan(plain.stats.volume);
+    const lid = closed(r);
+    const h = 40;
+    const y = -35 + 2 + (6.2 + 3.2) / 2;
+    // A 6 x 2 mm magnet fits in each pocket without touching any material…
+    expect(m.Manifold.intersection(box, disc(0, y, h - 2, 2)).volume()).toBeLessThan(0.01);
+    expect(m.Manifold.intersection(lid, disc(0, y, h, 2)).volume()).toBeLessThan(0.01);
+    // …and each pocket is surrounded by material, so the test is not vacuous.
+    expect(m.Manifold.intersection(box, m.Manifold.cylinder(2, 5, 5, 48).translate([0, y, h - 2])).volume()).toBeGreaterThan(5);
+    expect(m.Manifold.intersection(lid, m.Manifold.cylinder(2, 5, 5, 48).translate([0, y, h])).volume()).toBeGreaterThan(5);
+    expect(box.decompose().length).toBe(1);
+    expect(m.Manifold.intersection(box, lid).volume()).toBeLessThan(0.5);
+  });
+
+  it('raises the lid thickness to fit the pockets', () => {
+    const r = buildBox(m, make({ ...base, lid: mag('one', {}, 'friction') }));
+    expect(r.warnings.some((w) => w.id === 'magnet-thick')).toBe(true);
+  });
+
+  it('two magnets sit either side of the middle', () => {
+    const r = buildBox(m, make({ ...base, lid: mag('two', { offset: 25 }) }));
+    const box = toM(r.positions, r.indices);
+    const y = -35 + 2 + (6.2 + 3.2) / 2;
+    expect(m.Manifold.intersection(box, disc(25, y, 38, 2)).volume()).toBeLessThan(0.01);
+    expect(m.Manifold.intersection(box, disc(-25, y, 38, 2)).volume()).toBeLessThan(0.01);
+    expect(m.Manifold.intersection(box, m.Manifold.cylinder(2, 4, 4, 32).translate([0, y, 38])).volume()).toBeLessThan(0.01); // nothing in the middle pocket spot? wedge absent
+  });
+
+  it('lid swings open with magnets present and works alongside latches', () => {
+    const p = make({ ...base, lid: { ...mag('two'), latch: { ...DEFAULT_PARAMS.lid.latch, mode: 'one' } } });
+    const r = buildBox(m, p);
+    const h = r.lid!.hinge!;
+    const box = toM(r.positions, r.indices);
+    const lid = closed(r);
+    for (const deg of [10, 30, 90, 150]) {
+      const open = lid.translate([0, -h.y, -h.z]).rotate([-deg, 0, 0]).translate([0, h.y, h.z]);
+      expect(m.Manifold.intersection(box, open).volume(), `${deg}°`).toBeLessThan(0.5);
+    }
+  });
+
+  it('is dropped with a warning when the box is too short or too narrow', () => {
+    expect(buildBox(m, make({ ...base, walls: flat(12), lid: mag('one') })).warnings.some((w) => w.id === 'magnet-short')).toBe(true);
+    expect(buildBox(m, make({ ...base, width: 20, cornerRadius: 8, lid: mag('one') })).warnings.some((w) => w.id.startsWith('magnet'))).toBe(true);
+  });
+
+  it('random magnet lids build without kernel errors', () => {
+    let seed = 3;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const range = (a: number, b: number) => a + (b - a) * rnd();
+    for (let i = 0; i < 40; i++) {
+      const p = make({
+        width: range(30, 200), depth: range(30, 160), wallThickness: range(1.2, 3), floorThickness: range(1, 3),
+        cornerRadius: range(0, 20), walls: flat(range(12, 80)),
+        rim: { style: (['flat', 'rounded', 'chamfer', 'lip'] as const)[Math.floor(rnd() * 4)], size: range(0.3, 1.5), clearance: 0.2 },
+        lid: mag(rnd() < 0.5 ? 'one' : 'two', { diameter: range(4, 12), thickness: range(1, 4), offset: range(10, 80) }, rnd() < 0.5 ? 'friction' : 'hinged'),
+      });
+      expect(buildBox(m, p, 'full').lid, JSON.stringify(p)).not.toBeNull();
+    }
+  });
+});
+
 describe('lids on stacking-lip boxes', () => {
   const base = { width: 100, depth: 70, wallThickness: 2.4, floorThickness: 2, cornerRadius: 6, walls: flat(30), rim: { style: 'lip', size: 1.5, clearance: 0.2 } } as const;
   const toM = (pos: Float32Array, idx: Uint32Array) => m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: pos, triVerts: idx }));
