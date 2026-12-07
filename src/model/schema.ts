@@ -46,6 +46,18 @@ export const RimSchema = z.object({
 });
 export type Rim = z.infer<typeof RimSchema>;
 
+export const LatchSchema = z.object({
+  /** Snap latches on the front wall (opposite the hinge): none, one centred, or two spread out. */
+  mode: z.enum(['none', 'one', 'two']).default('none'),
+  /** Width of each latch arm along the wall, mm. */
+  width: z.number().min(5).max(40).default(12),
+  /** Two latches only: distance of each from the middle of the front wall, mm. */
+  offset: z.number().min(5).max(300).default(30),
+  /** Length of the flexing arm below the lid, mm. Longer is springier and gentler on the plastic. */
+  armLength: z.number().min(5).max(30).default(10),
+});
+export type Latch = z.infer<typeof LatchSchema>;
+
 export const LidSchema = z.object({
   mode: z.enum(['none', 'friction', 'hinged']).default('none'),
   /** Lid plate thickness, mm. */
@@ -58,20 +70,9 @@ export const LidSchema = z.object({
   pinClearance: z.number().min(0).max(0.8).default(0.25),
   /** Hinge segments along the back wall (odd; lid ends, box middle). */
   knuckles: z.number().int().min(3).max(7).default(3),
+  latch: LatchSchema.default(LatchSchema.parse({})),
 });
 export type Lid = z.infer<typeof LidSchema>;
-
-export const NotchSchema = z.object({
-  /** none; one centred on the front wall; or two on the front wall, spread out toward the sides. */
-  mode: z.enum(['none', 'one', 'two']).default('none'),
-  /** Opening width along the wall, mm. */
-  width: z.number().min(6).max(80).default(16),
-  /** How far the scoop dips below the wall top, mm (never more than half the width). */
-  depth: z.number().min(1.5).max(30).default(6),
-  /** Two notches only: distance of each notch centre from the middle of the wall, mm. */
-  offset: z.number().min(5).max(400).default(30),
-});
-export type Notch = z.infer<typeof NotchSchema>;
 
 export const PrinterSchema = z.object({
   bedX: z.number().min(20).max(2000).default(256),
@@ -105,7 +106,6 @@ export const BoxParamsSchema = z.object({
   cornerTransition: z.enum(['linear', 'smooth', 'step']).default('smooth'),
   rim: RimSchema.default(RimSchema.parse({})),
   lid: LidSchema.default(LidSchema.parse({})),
-  notch: NotchSchema.default(NotchSchema.parse({})),
   printer: PrinterSchema.default(PrinterSchema.parse({})),
   dividers: DividersSchema.default(DividersSchema.parse({})),
 });

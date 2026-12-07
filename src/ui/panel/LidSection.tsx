@@ -2,6 +2,12 @@ import { useBoxStore } from '../../store/useBoxStore';
 import { useViewStore } from '../../store/useViewStore';
 import { NumberField } from './NumberField';
 
+const LATCH_MODES = [
+  ['none', 'No latch'],
+  ['one', 'One'],
+  ['two', 'Two'],
+] as const;
+
 const MODES = [
   ['none', 'No lid'],
   ['friction', 'Friction'],
@@ -16,7 +22,7 @@ export function LidSection() {
   const built = result?.lid ?? null;
   const setView = useViewStore((s) => s.set);
   const patch = (p: Partial<typeof lid>) => set('lid', { ...lid, ...p });
-  const notes = warnings.filter((w) => w.id.startsWith('lid-') || w.id.startsWith('hinge-'));
+  const notes = warnings.filter((w) => w.id.startsWith('lid-') || w.id.startsWith('hinge-') || w.id.startsWith('latch-'));
 
   return (
     <>
@@ -49,6 +55,34 @@ export function LidSection() {
           <NumberField label="Filament diameter" value={lid.pinDiameter} onChange={(v) => patch({ pinDiameter: v })} min={1} max={4} step={0.05} hint="A piece of filament is the pivot — no printed pin needed." />
           <NumberField label="Pin hole clearance" value={lid.pinClearance} onChange={(v) => patch({ pinClearance: v })} min={0} max={0.8} step={0.05} hint="Extra width of the hole so the lid turns freely. 0.2–0.3 works for most printers." />
           <NumberField label="Hinge segments" unit="" value={lid.knuckles} onChange={(v) => patch({ knuckles: v })} min={3} max={7} step={2} hint="Odd numbers only; more segments make a stronger, wider hinge." />
+        </>
+      )}
+      {lid.mode !== 'none' && (
+        <>
+          <div className="subhead">Latch (front wall)</div>
+          <div className="segmented" role="radiogroup" aria-label="Latch">
+            {LATCH_MODES.map(([m, label]) => (
+              <button
+                key={m}
+                role="radio"
+                aria-checked={lid.latch.mode === m}
+                className={lid.latch.mode === m ? 'on' : ''}
+                onClick={() => patch({ latch: { ...lid.latch, mode: m } })}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {lid.latch.mode === 'none' && <p className="hint">Snap latches hold the lid shut: a flexing arm on the lid hooks under a small ridge on the front wall.</p>}
+          {lid.latch.mode !== 'none' && (
+            <>
+              <NumberField label="Latch width" value={lid.latch.width} onChange={(v) => patch({ latch: { ...lid.latch, width: v } })} min={5} max={40} step={1} />
+              {lid.latch.mode === 'two' && (
+                <NumberField label="Distance from middle" value={lid.latch.offset} onChange={(v) => patch({ latch: { ...lid.latch, offset: v } })} min={5} max={300} step={1} hint="How far each latch sits from the centre of the front wall." />
+              )}
+              <NumberField label="Arm length" value={lid.latch.armLength} onChange={(v) => patch({ latch: { ...lid.latch, armLength: v } })} min={5} max={30} step={1} hint="Longer arms flex more easily and last longer. Pull the tab out to release." />
+            </>
+          )}
         </>
       )}
       {built && (

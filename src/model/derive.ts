@@ -30,8 +30,6 @@ export type Derived = {
     followOffset: number;
   };
   lid: DerivedLid;
-  /** Thumb notches on the front wall: centre x (mm from the middle), scoop width and depth. */
-  notches: { wall: 0; x: number; width: number; depth: number }[];
   warnings: Warning[];
 };
 
@@ -45,6 +43,8 @@ export type DerivedLid = {
   ribT: number;
   /** Set when the box has a stacking lip: the lid gets a matching groove instead of a rib. */
   lip: null | { height: number; clearance: number };
+  /** Snap latches on the front wall; xs are centre positions (mm from the middle). Null when off. */
+  latch: null | { xs: number[]; width: number; armLength: number };
   /** Null when there is no hinge (mode ≠ hinged or it does not fit). */
   hinge: null | { len: number; knuckles: number; pinR: number; barrelR: number };
 };
@@ -56,7 +56,7 @@ function resolveLid(
   d: { outerW: number; innerMin: number; rOuter: number; wall: number; floor: number; rimZ: number; flatWalls: boolean; rimStyle: string; lipSize: number; lipClearance: number },
   warn: (id: string, msg: string) => void,
 ): DerivedLid {
-  const none: DerivedLid = { mode: 'none', thickness: lid.thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH: 0, ribT: 0, lip: null, hinge: null };
+  const none: DerivedLid = { mode: 'none', thickness: lid.thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH: 0, ribT: 0, lip: null, latch: null, hinge: null };
   if (lid.mode === 'none') return none;
   if (!d.flatWalls) {
     warn('lid-unsupported', 'A lid needs all four walls at the same height.');
@@ -98,36 +98,63 @@ function resolveLid(
       warn('hinge-pin', `Hinge pin: cut about ${need.toFixed(0)} mm of ${lid.pinDiameter} mm filament. Push it in from the left; the right end is closed.`);
     }
   }
-  return { mode, thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH, ribT, lip, hinge };
+  const latch = resolveLatch(lid.latch, d, warn);
+  return { mode, thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH, ribT, lip, latch, hinge };
 }
 
-function resolveNotches(
-  notch: BoxParams['notch'],
-  d: { outerW: number; rOuter: number; floor: number; minHeight: number },
+/** Snap-latch geometry constants (mm). The geometry module uses the same numbers. */
+export const LATCH = {
+  /** Ridge height on the box wall. */
+  ridge: 1.0,
+  /** Gap between the arm and the ridge. */
+  gap: 0.4,
+  /** Arm thickness (three 0.4 mm perimeters). */
+  arm: 1.2,
+  /** How far the hook reaches past the ridge tip. */
+  engage: 0.6,
+  /** Slack between the hook and the ridge underside, so the lid rests on the rim, not the latch. */
+  slack: 0.15,
+  /** Release tab at the bottom of the arm. */
+  tab: 3,
+};
+
+function resolveLatch(
+  latch: BoxParams['lid']['latch'],
+  d: { outerW: number; rOuter: number; floor: number; rimZ: number },
   warn: (id: string, msg: string) => void,
-): Derived['notches'] {
-  if (notch.mode === 'none') return [];
+): DerivedLid['latch'] {
+  if (latch.mode === 'none') return null;
+  const armLength = Math.min(latch.armLength, d.rimZ - d.floor - 3);
+  if (armLength < 5) {
+    warn('latch-short', 'The box is too short for a snap latch (needs about 8 mm of wall below the rim) — no latch.');
+    return null;
+  }
+  if (armLength < latch.armLength) warn('latch-clamped', `Latch arm shortened to ${armLength.toFixed(0)} mm to fit the wall.`);
   const straight = d.outerW - 2 * d.rOuter; // straight part of the front wall
-  const two = notch.mode === 'two';
-  // Two notches must not overlap each other (1.5 mm of wall between), nor run into the corner arcs.
-  const maxWidth = two ? Math.min(straight - 2, 2 * notch.offset - 1.5) : straight - 2;
-  const width = Math.min(notch.width, maxWidth);
-  const depth = Math.min(notch.depth, width / 2, d.minHeight - d.floor - 1);
-  if (width < 6 || depth < 1.5) {
-    warn('notch-small', 'No room for thumb notches on the front wall — widen the box, reduce the corner radius, or raise the walls.');
-    return [];
-  }
-  let xs = [0];
+  const two = latch.mode === 'two';
+  // Arms and their release tabs must stay on the straight wall and clear of each other.
+  const span = latch.width + 2 * 0.8; // ridge is a little wider than the arm
+  let width = Math.min(latch.width, straight - 2 - 1.6);
+  let off = 0;
   if (two) {
-    const off = Math.min(notch.offset, straight / 2 - 1 - width / 2);
-    if (off < width / 2 + 0.75) {
-      warn('notch-small', 'Not enough room for two thumb notches on the front wall.');
-      return [];
+    off = Math.min(latch.offset, straight / 2 - 1 - span / 2);
+    if (off < span / 2 + 1) {
+      warn('latch-small', 'Not enough room for two latches on the front wall — using one in the middle.');
+      off = 0;
     }
-    xs = [-off, off];
   }
-  if (width < notch.width || depth < notch.depth) warn('notch-clamped', `Thumb notch clamped to ${width.toFixed(0)} × ${depth.toFixed(1)} mm to fit.`);
-  return xs.map((x) => ({ wall: 0, x, width, depth }));
+  if (width < 5) {
+    warn('latch-small', 'The front wall is too short for a latch — widen the box or reduce the corner radius.');
+    return null;
+  }
+  const xs = two && off > 0 ? [-off, off] : [0];
+  if (width < latch.width) warn('latch-clamped', `Latch width reduced to ${width.toFixed(0)} mm to fit.`);
+  // Strain at the root of the arm when the hook rides over the ridge (cantilever, small deflection).
+  const deflection = LATCH.ridge + LATCH.engage + 0.1;
+  const L = armLength + LATCH.arm; // arm plus hook
+  const strain = (1.5 * deflection * LATCH.arm) / (L * L);
+  if (strain > 0.025) warn('latch-stiff', `The latch arm is short, so it flexes a lot (${(strain * 100).toFixed(1)} % strain) — lengthen it or expect it to wear out.`);
+  return { xs, width, armLength };
 }
 
 /** Clamp rim parameters so the profile can never self-intersect; bead falls back to rounded when it would not overhang. */
@@ -310,7 +337,6 @@ export function derive(p: BoxParams): Derived {
     cornerTransition: p.cornerTransition,
     rim,
     lid,
-    notches: resolveNotches(p.notch, { outerW, rOuter, floor, minHeight }, warn),
     maxHeight,
     minHeight,
     warnings,

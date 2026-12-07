@@ -583,66 +583,77 @@ describe('lids and hinges', () => {
   });
 });
 
-describe('thumb notches', () => {
-  const base = { width: 100, depth: 70, wallThickness: 2.4, floorThickness: 2, cornerRadius: 6, bottomChamfer: 0, walls: flat(40) } as const;
-  const notch = (over: Partial<BoxParams['notch']>): BoxParams['notch'] => ({ ...DEFAULT_PARAMS.notch, ...over });
-  const segArea = (w: number, dp: number) => {
-    const R = (w * w) / (8 * dp) + dp / 2;
-    return R * R * Math.acos((R - dp) / R) - (R - dp) * Math.sqrt(2 * R * dp - dp * dp);
-  };
-  const toM = (r: ReturnType<typeof buildBox>) => m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: r.positions, triVerts: r.indices }));
+describe('lid latches', () => {
+  const base = { width: 100, depth: 70, wallThickness: 2, floorThickness: 2, cornerRadius: 6, walls: flat(40), rim: { style: 'rounded', size: 0.8, clearance: 0.2 } } as const;
+  const latched = (mode: 'one' | 'two', over: Partial<BoxParams['lid']['latch']> = {}, lidMode: 'friction' | 'hinged' = 'hinged'): BoxParams['lid'] => ({
+    ...DEFAULT_PARAMS.lid,
+    mode: lidMode,
+    latch: { ...DEFAULT_PARAMS.lid.latch, mode, ...over },
+  });
+  const toM = (pos: Float32Array, idx: Uint32Array) => m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: pos, triVerts: idx }));
+  const closed = (r: ReturnType<typeof buildBox>) => toM(r.lid!.positions, r.lid!.indices).rotate([180, 0, 0]).translate([0, r.lid!.ty, r.lid!.tz]);
 
-  it('one notch removes a circular segment from the front wall and stays watertight', () => {
-    const none = buildBox(m, make({ ...base }));
-    const one = buildBox(m, make({ ...base, notch: notch({ mode: 'one', width: 16, depth: 6 }) }));
-    expect(one.stats.genus).toBe(0);
-    const removed = none.stats.volume - one.stats.volume;
-    expect(removed).toBeCloseTo(segArea(16, 6) * 2.4, -1);
+  it('adds a ridge to the box and an arm to the lid, without interference', () => {
+    const plain = buildBox(m, make({ ...base, lid: { ...DEFAULT_PARAMS.lid, mode: 'hinged' } }));
+    const r = buildBox(m, make({ ...base, lid: latched('one') }));
+    expect(r.stats.volume).toBeGreaterThan(plain.stats.volume);
+    expect(r.lid!.volume).toBeGreaterThan(plain.lid!.volume);
+    const box = toM(r.positions, r.indices);
+    expect(m.Manifold.intersection(box, closed(r)).volume()).toBeLessThan(0.5);
+    expect(closed(r).decompose().length).toBe(1);
   });
 
-  it('two notches are placed symmetrically on the front wall, leaving the middle intact', () => {
-    const r = buildBox(m, make({ ...base, notch: notch({ mode: 'two', width: 14, depth: 5, offset: 30 }) }));
-    const none = buildBox(m, make({ ...base }));
-    expect(none.stats.volume - r.stats.volume).toBeCloseTo(2 * segArea(14, 5) * 2.4, -1);
-    const box = toM(r);
-    const probe = (x: number) => m.Manifold.cube([2, 1, 2], true).translate([x, -35 + 1.2, 40 - 1.5]);
-    expect(m.Manifold.intersection(box, probe(30)).volume()).toBeLessThan(0.01); // inside the notch: empty
-    expect(m.Manifold.intersection(box, probe(-30)).volume()).toBeLessThan(0.01);
-    expect(m.Manifold.intersection(box, probe(0)).volume()).toBeGreaterThan(3); // between them: wall
+  it('the hook sits under the ridge: lifting the closed lid straight up collides', () => {
+    const r = buildBox(m, make({ ...base, lid: latched('one') }));
+    const box = toM(r.positions, r.indices);
+    const lid = closed(r);
+    expect(m.Manifold.intersection(box, lid.translate([0, 0, 0.5])).volume()).toBeGreaterThan(0.2);
+    // Without the latch a straight lift is free.
+    const plain = buildBox(m, make({ ...base, lid: { ...DEFAULT_PARAMS.lid, mode: 'friction' } }));
+    expect(m.Manifold.intersection(toM(plain.positions, plain.indices), closed(plain).translate([0, 0, 0.5])).volume()).toBeLessThan(0.5);
   });
 
-  it('never touches the back or side walls', () => {
-    const none = buildBox(m, make({ ...base }));
-    const r = buildBox(m, make({ ...base, notch: notch({ mode: 'two', width: 14, depth: 5, offset: 30 }) }));
-    const box = toM(r);
-    const wallProbe = m.Manifold.cube([2, 2, 4], true);
-    for (const [x, y] of [[0, 34], [49, 0], [-49, 0]]) {
-      expect(m.Manifold.intersection(box, wallProbe.translate([x, y, 38])).volume()).toBeGreaterThan(10);
-    }
-    expect(none.stats.outer.h).toBeCloseTo(r.stats.outer.h, 6);
+  it('two latches sit symmetrically either side of the middle', () => {
+    const r = buildBox(m, make({ ...base, lid: latched('two', { offset: 25 }) }));
+    const box = toM(r.positions, r.indices);
+    const lid = closed(r);
+    const lifted = lid.translate([0, 0, 0.5]);
+    const probe = (x: number) =>
+      m.Manifold.intersection(m.Manifold.intersection(box, lifted), m.Manifold.cube([8, 200, 200], true).translate([x, 0, 20])).volume();
+    expect(probe(25)).toBeGreaterThan(0.05);
+    expect(probe(-25)).toBeGreaterThan(0.05);
+    expect(probe(0)).toBeLessThan(0.01);
   });
 
-  it('is clamped to what fits and warns; refuses with a warning when there is no room', () => {
-    const wide = derive(make({ ...base, width: 80, notch: notch({ mode: 'one', width: 80, depth: 30 }) }));
-    expect(wide.notches[0].width).toBeLessThanOrEqual(80 - 12 - 2 + 1e-9);
-    expect(wide.notches[0].depth).toBeLessThanOrEqual(wide.notches[0].width / 2 + 1e-9);
-    expect(wide.warnings.some((w) => w.id === 'notch-clamped')).toBe(true);
-    const tiny = derive(make({ ...base, width: 20, cornerRadius: 9, notch: notch({ mode: 'one' }) }));
-    expect(tiny.notches).toEqual([]);
-    expect(tiny.warnings.some((w) => w.id === 'notch-small')).toBe(true);
-    const crowded = derive(make({ ...base, width: 60, notch: notch({ mode: 'two', width: 20, offset: 12 }) }));
-    expect(crowded.notches.length === 0 || crowded.notches[1].x - crowded.notches[0].x >= crowded.notches[0].width).toBe(true);
+  it('works on friction lids and on stackable boxes', () => {
+    const f = buildBox(m, make({ ...base, lid: latched('one', {}, 'friction') }));
+    expect(f.lid).not.toBeNull();
+    expect(f.warnings.filter((w) => w.id.startsWith('latch')).length).toBe(0);
+    const s = buildBox(m, make({ ...base, rim: { style: 'lip', size: 1.5, clearance: 0.2 }, lid: latched('two') }));
+    expect(s.lid).not.toBeNull();
+    expect(toM(s.positions, s.indices).decompose().length).toBe(1);
   });
 
-  it('works on sloped boxes and with every rim style', () => {
-    for (const style of ['flat', 'rounded', 'chamfer', 'bead', 'lip'] as const) {
-      const r = buildBox(m, make({
-        ...base,
-        walls: { front: { mode: 'flat', height: 40 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 70 }, left: { mode: 'auto' } },
-        rim: { style, size: 1.2, clearance: 0.2 },
-        notch: notch({ mode: 'two', width: 14, depth: 5, offset: 25 }),
-      }));
-      expect(r.stats.genus, style).toBe(0);
+  it('is dropped with a warning when the box is too short or too narrow', () => {
+    const short = buildBox(m, make({ ...base, walls: flat(8), lid: latched('one') }));
+    expect(short.warnings.some((w) => w.id === 'latch-short')).toBe(true);
+    const narrow = buildBox(m, make({ ...base, width: 20, cornerRadius: 8, lid: latched('one') }));
+    expect(narrow.warnings.some((w) => w.id.startsWith('latch'))).toBe(true);
+  });
+
+  it('random latched lids build without kernel errors', () => {
+    let seed = 11;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const range = (a: number, b: number) => a + (b - a) * rnd();
+    for (let i = 0; i < 40; i++) {
+      const p = make({
+        width: range(30, 200), depth: range(30, 160), wallThickness: range(1.2, 3), floorThickness: range(1, 3),
+        cornerRadius: range(0, 20), walls: flat(range(12, 80)),
+        rim: { style: (['flat', 'rounded', 'chamfer', 'lip'] as const)[Math.floor(rnd() * 4)], size: range(0.3, 1.5), clearance: 0.2 },
+        lid: latched(rnd() < 0.5 ? 'one' : 'two', { width: range(6, 30), offset: range(10, 80), armLength: range(5, 25) }, rnd() < 0.5 ? 'friction' : 'hinged'),
+      });
+      const r = buildBox(m, p, 'full');
+      expect(r.lid, JSON.stringify(p)).not.toBeNull();
     }
   });
 });
@@ -683,15 +694,5 @@ describe('lids on stacking-lip boxes', () => {
       const open = lid.translate([0, -h.y, -h.z]).rotate([-deg, 0, 0]).translate([0, h.y, h.z]);
       expect(m.Manifold.intersection(box, open).volume(), `${deg}°`).toBeLessThan(0.5);
     }
-  });
-
-  it('lid with thumb notches still sits flush and the notch exposes its edge', () => {
-    const r = buildBox(m, make({ ...base, lid: { ...DEFAULT_PARAMS.lid, mode: 'hinged' }, notch: { mode: 'two', width: 14, depth: 5, offset: 25 } }));
-    const box = toM(r.positions, r.indices);
-    const lid = closedLid(r);
-    expect(m.Manifold.intersection(box, lid).volume()).toBeLessThan(0.5);
-    // under the lid's front edge, over a notch, there is air to put a thumb in
-    const probe = m.Manifold.cube([4, 1.5, 3], true).translate([25, -35 + 1.2, 30 - 2]);
-    expect(m.Manifold.intersection(box, probe).volume()).toBeLessThan(0.01);
   });
 });

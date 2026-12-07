@@ -1,5 +1,5 @@
 import type { Manifold, ManifoldToplevel } from 'manifold-3d/manifold.js';
-import { HINGE_GAP, type Derived } from '../model/derive';
+import { HINGE_GAP, LATCH, type Derived } from '../model/derive';
 import { ringPoints, type Footprint } from './path';
 
 /** Hinge axis in assembled (lid closed) coordinates. It runs along X. */
@@ -10,6 +10,8 @@ export type LidParts = {
   lid: Manifold;
   /** Hinge knuckles that belong to the box (null without a hinge). */
   boxHinge: Manifold | null;
+  /** Latch ridges on the box's front wall (null without latches). */
+  boxLatch: Manifold | null;
   hinge: HingeInfo | null;
 };
 
@@ -130,8 +132,51 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
       boxHinge = m.Manifold.difference(boxHingeRaw, hole);
     }
 
+    let boxLatch: Manifold | null = null;
+    if (L.latch) {
+      const { xs, width, armLength } = L.latch;
+      const yo = -fp.halfD; // outer face of the front wall
+      const aIn = yo - LATCH.ridge - LATCH.gap; // arm inner face
+      const aOut = aIn - LATCH.arm;
+      const zb = h - armLength; // arm bottom
+      const hookH = 1.6;
+      const zr = zb + hookH + LATCH.slack; // underside of the ridge
+      const tip = yo - LATCH.ridge + LATCH.engage;
+      // Extrude a (y, z) polygon along X between xa and xb.
+      const prism = (pts: [number, number][], xa: number, xb: number) => {
+        let area = 0;
+        pts.forEach((q, i) => {
+          const n = pts[(i + 1) % pts.length];
+          area += q[0] * n[1] - n[0] * q[1];
+        });
+        const cs = m.CrossSection.ofPolygons([area < 0 ? [...pts].reverse() : pts]);
+        const e = m.Manifold.extrude(cs, xb - xa);
+        cs.delete();
+        const r = e.rotate([90, 0, 90]);
+        e.delete();
+        const out = r.translate([xa, 0, 0]);
+        r.delete();
+        return track(out);
+      };
+      const ridges: Manifold[] = [];
+      for (const cx of xs) {
+        const xa = cx - width / 2;
+        const xb = cx + width / 2;
+        // Lid side: bridge from the plate edge, arm hanging past the wall, hook and release tab.
+        lidParts.push(
+          prism([[aOut, h], [yo + 0.5, h], [yo + 0.5, h + t], [aOut, h + t]], xa, xb),
+          prism([[aOut, zb], [aIn, zb], [aIn, h + 0.05], [aOut, h + 0.05]], xa, xb),
+          prism([[aIn - 0.1, zb], [aIn, zb], [tip, zb + hookH], [aIn - 0.1, zb + hookH]], xa, xb),
+          prism([[aOut - LATCH.tab, zb], [aOut + 0.05, zb], [aOut + 0.05, zb + 1.2], [aOut - LATCH.tab, zb + 1.2]], xa, xb),
+        );
+        // Box side: a wedge on the outer face of the wall, flat underneath, ramped on top.
+        ridges.push(prism([[yo + 0.3, zr], [yo - LATCH.ridge, zr], [yo + 0.3, zr + 2 * LATCH.ridge]], xa - 0.8, xb + 0.8));
+      }
+      boxLatch = m.Manifold.union(ridges);
+    }
+
     const lid = m.Manifold.union(lidParts);
-    return { lid, boxHinge, hinge };
+    return { lid, boxHinge, boxLatch, hinge };
   } finally {
     for (const x of owned) x.delete();
   }

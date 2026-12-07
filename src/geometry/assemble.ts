@@ -4,7 +4,6 @@ import type { BoxParams } from '../model/schema';
 import { buildDividers } from './dividers';
 import { heightAt } from './heights';
 import { buildLidParts, hingeTongueCutter, layoutLid } from './lid';
-import { buildNotchCutters } from './notches';
 import { arcSegmentsFor, ringPoints, type Footprint } from './path';
 import { wallProfile } from './profile';
 import { sweepShell } from './shell';
@@ -63,18 +62,19 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
     if (lidParts) {
       track(lidParts.lid);
       if (lidParts.boxHinge) track(lidParts.boxHinge);
+      if (lidParts.boxLatch) track(lidParts.boxLatch);
     }
     const base = track(m.Manifold.union(shell, floor));
     const withDividers = dividers ? track(m.Manifold.union(base, track(dividers))) : base;
-    // Cut the thumb notches and (hinged lid on a stacking-lip box) the back-wall tongue, then add the hinge knuckles.
-    const cutters = [buildNotchCutters(m, fp, d), hingeTongueCutter(m, fp, d)].filter((x): x is Manifold => x !== null);
+    // Hinged lid on a stacking-lip box: remove the back-wall tongue so the lid can swing; then add the hinge knuckles.
+    const tongueCut = hingeTongueCutter(m, fp, d);
     let carved = withDividers;
-    if (cutters.length) {
-      const cut = track(m.Manifold.union(cutters));
-      cutters.forEach((c) => c.delete());
-      carved = track(m.Manifold.difference(withDividers, cut));
+    if (tongueCut) {
+      track(tongueCut);
+      carved = track(m.Manifold.difference(withDividers, tongueCut));
     }
-    const box = lidParts?.boxHinge ? track(m.Manifold.union(carved, lidParts.boxHinge)) : carved;
+    const extras = [lidParts?.boxHinge, lidParts?.boxLatch].filter((x): x is Manifold => !!x);
+    const box = extras.length ? track(m.Manifold.union([carved, ...extras])) : carved;
 
     const status = box.status();
     if (status !== 'NoError') throw new Error(`Geometry kernel error: ${status}`);
