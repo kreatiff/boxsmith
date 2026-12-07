@@ -3,7 +3,9 @@ import type { ManifoldToplevel } from 'manifold-3d/manifold.js';
 import { buildBox } from '../../src/geometry/assemble';
 import { getManifold } from '../../src/geometry/manifold';
 import { DEFAULT_PARAMS, type BoxParams } from '../../src/model/schema';
-import { derive } from '../../src/model/derive';
+import { derive, type Derived } from '../../src/model/derive';
+import { heightAt } from '../../src/geometry/heights';
+import { heightPresets } from '../../src/model/presets';
 import { encodeStl } from '../../src/export/stl';
 
 let m: ManifoldToplevel;
@@ -99,12 +101,66 @@ describe('buildBox', () => {
           back: { mode: 'flat', height: range(1, 150) },
           left: { mode: 'auto' },
         },
-        cornerTransition: rnd() < 0.5 ? 'linear' : 'smooth',
+        cornerTransition: (['linear', 'smooth', 'step'] as const)[Math.floor(rnd() * 3)],
       });
       const r = buildBox(m, p, rnd() < 0.5 ? 'preview' : 'full');
       expect(r.stats.genus, JSON.stringify(p)).toBe(0);
       expect(r.stats.volume, JSON.stringify(p)).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('wall heights (phase 2)', () => {
+  const scoop = (over: Partial<BoxParams> = {}) =>
+    make({
+      walls: { front: { mode: 'flat', height: 40 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 90 }, left: { mode: 'auto' } },
+      ...over,
+    });
+
+  it.each(['linear', 'smooth', 'step'] as const)('reference box (front 40, back 90, sides auto) is manifold with %s corners', (t) => {
+    const r = buildBox(m, scoop({ cornerTransition: t }));
+    expect(r.stats.genus).toBe(0);
+    expect(r.stats.outer.h).toBeCloseTo(90, 3);
+  });
+
+  it.each(['linear', 'smooth', 'step'] as const)('every preset is manifold with %s corners (rounded and sharp)', (t) => {
+    for (const pr of heightPresets(80)) {
+      for (const cornerRadius of [0, 8]) {
+        const r = buildBox(m, make({ walls: pr.walls, cornerTransition: t, cornerRadius }));
+        expect(r.stats.genus, `${pr.id}/${t}/r${cornerRadius}`).toBe(0);
+      }
+    }
+  });
+
+  it('corner transitions hit the expected heights', () => {
+    const d = (cornerTransition: BoxParams['cornerTransition']) => ({
+      wallEnds: [
+        { start: 10, end: 10 },
+        { start: 30, end: 30 },
+        { start: 30, end: 30 },
+        { start: 10, end: 10 },
+      ] as Derived['wallEnds'],
+      cornerTransition,
+    });
+    // corner after wall 0 spans p in [1, 2]
+    expect(heightAt(1.5, d('linear'))).toBeCloseTo(20);
+    expect(heightAt(1.25, d('linear'))).toBeCloseTo(15);
+    expect(heightAt(1.25, d('smooth'))).toBeCloseTo(10 + 20 * (0.25 * 0.25 * (3 - 0.5)));
+    expect(heightAt(1.25, d('step'))).toBe(10);
+    expect(heightAt(1.75, d('step'))).toBe(30);
+    expect(heightAt(1.5, d('step'))).toBeCloseTo(20);
+    expect(heightAt(0.5, d('step'))).toBe(10);
+    expect(heightAt(8.5, d('step'))).toBe(10); // wraps
+  });
+
+  it('slope walls interpolate along the wall', () => {
+    const d = derive(make({ walls: { ...flat(20), front: { mode: 'slope', start: 20, end: 60 } } }));
+    expect(heightAt(0.5, d)).toBeCloseTo(40);
+  });
+
+  it('adjacent auto walls fall back with a warning', () => {
+    const d = derive(make({ walls: { front: { mode: 'flat', height: 30 }, right: { mode: 'auto' }, back: { mode: 'auto' }, left: { mode: 'flat', height: 50 } } }));
+    expect(d.warnings.some((w) => w.id.startsWith('auto-'))).toBe(true);
   });
 });
 

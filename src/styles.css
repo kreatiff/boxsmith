@@ -117,6 +117,24 @@ input[type='range'] { width: 100%; accent-color: var(--accent); margin: 0; }
 }
 .segmented button.on { background: #fff; color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
 
+/* Wall heights */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 10px; font-size: 12px; }
+.chip:hover { border-color: var(--accent); color: var(--accent); }
+.chart-wrap { display: grid; gap: 4px; }
+.height-chart { width: 100%; height: auto; background: #fff; border: 1px solid var(--line); border-radius: 6px; touch-action: none; }
+.chart-corner { fill: #efede8; }
+.chart-grid { stroke: var(--line); stroke-width: 1; }
+.chart-label { font-size: 9px; fill: var(--muted); }
+.chart-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; }
+.chart-handle { fill: #fff; stroke: var(--accent); stroke-width: 2; cursor: ns-resize; }
+.chart-handle:hover, .chart-handle:focus-visible { fill: var(--accent); }
+.wall-row { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); }
+.wall-row-head { display: flex; justify-content: space-between; align-items: center; }
+.wall-name { font-weight: 600; }
+.label-strong { font-weight: 500; }
+.segmented.small button { padding: 3px 10px; font-size: 12px; }
+
 /* Viewport */
 .viewport { grid-area: view; position: relative; min-width: 0; min-height: 0; }
 .view-reset {

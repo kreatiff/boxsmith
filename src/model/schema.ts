@@ -39,7 +39,7 @@ export const BoxParamsSchema = z.object({
       back: { mode: 'flat', height: 50 },
       left: { mode: 'flat', height: 50 },
     }),
-  cornerTransition: z.enum(['linear', 'smooth']).default('smooth'),
+  cornerTransition: z.enum(['linear', 'smooth', 'step']).default('smooth'),
 });
 
 export type BoxParams = z.infer<typeof BoxParamsSchema>;

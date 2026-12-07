@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { useBoxStore } from '../../store/useBoxStore';
 import { NumberField } from './NumberField';
 import { WALL_IDS } from '../../model/schema';
+import { WallHeightsSection } from './WallHeightsSection';
 
 function Section({ title, children, open = true }: { title: string; children: ReactNode; open?: boolean }) {
   return (
@@ -42,6 +43,10 @@ export function Panel() {
           step={0.5}
           hint={uniform ? 'Outside height, including the floor.' : 'Walls have individual heights — moving this makes them all flat again.'}
         />
+      </Section>
+
+      <Section title="Wall heights">
+        <WallHeightsSection />
       </Section>
 
       <Section title="Walls & corners">

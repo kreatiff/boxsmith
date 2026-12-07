@@ -16,6 +16,7 @@ type Store = {
   set: <K extends keyof BoxParams>(key: K, value: BoxParams[K]) => void;
   setWall: (id: WallId, value: WallHeight) => void;
   setAllHeights: (height: number) => void;
+  setWalls: (walls: BoxParams['walls'], transition?: BoxParams['cornerTransition']) => void;
   setInteracting: (v: boolean) => void;
   reset: () => void;
 };
@@ -40,6 +41,8 @@ export const useBoxStore = create<Store>()(
             },
           },
         }),
+      setWalls: (walls, transition) =>
+        set({ params: { ...get().params, walls, cornerTransition: transition ?? get().params.cornerTransition } }),
       setInteracting: (interacting) => set({ interacting }),
       reset: () => set({ params: DEFAULT_PARAMS }),
     }),
