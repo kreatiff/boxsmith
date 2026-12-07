@@ -1,0 +1,136 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { ManifoldToplevel } from 'manifold-3d/manifold.js';
+import { buildBox } from '../../src/geometry/assemble';
+import { getManifold } from '../../src/geometry/manifold';
+import { DEFAULT_PARAMS, type BoxParams } from '../../src/model/schema';
+import { derive } from '../../src/model/derive';
+import { encodeStl } from '../../src/export/stl';
+
+let m: ManifoldToplevel;
+beforeAll(async () => {
+  m = await getManifold();
+});
+
+const flat = (h: number): BoxParams['walls'] => ({
+  front: { mode: 'flat', height: h },
+  right: { mode: 'flat', height: h },
+  back: { mode: 'flat', height: h },
+  left: { mode: 'flat', height: h },
+});
+const make = (over: Partial<BoxParams>): BoxParams => ({ ...DEFAULT_PARAMS, ...over });
+
+describe('buildBox', () => {
+  it('default box is a watertight cup with the requested outer size', () => {
+    const r = buildBox(m, DEFAULT_PARAMS);
+    expect(r.stats.genus).toBe(0);
+    expect(r.stats.outer.w).toBeCloseTo(120, 3);
+    expect(r.stats.outer.d).toBeCloseTo(80, 3);
+    expect(r.stats.outer.h).toBeCloseTo(50, 3);
+    expect(r.stats.volume).toBeGreaterThan(0);
+  });
+
+  it('volume matches the analytic value for a sharp-cornered box', () => {
+    const p = make({ width: 100, depth: 60, wallThickness: 2, floorThickness: 2, cornerRadius: 0, bottomChamfer: 0, walls: flat(40) });
+    const r = buildBox(m, p);
+    const expected = 100 * 60 * 40 - 96 * 56 * 38;
+    expect(r.stats.volume).toBeCloseTo(expected, 0);
+  });
+
+  it('volume is close to analytic for rounded corners', () => {
+    const R = 10, t = 2, W = 100, D = 60, H = 40, F = 2;
+    const area = (w: number, d: number, r: number) => w * d - (4 - Math.PI) * r * r;
+    const expected = area(W, D, R) * H - area(W - 2 * t, D - 2 * t, R - t) * (H - F);
+    const r = buildBox(m, make({ width: W, depth: D, wallThickness: t, floorThickness: F, cornerRadius: R, bottomChamfer: 0, walls: flat(H) }));
+    expect(Math.abs(r.stats.volume - expected) / expected).toBeLessThan(0.005);
+  });
+
+  it('inner dimension mode adds the walls outside', () => {
+    const r = buildBox(m, make({ dimensionMode: 'inner', width: 50, depth: 30, wallThickness: 2 }));
+    expect(r.stats.outer.w).toBeCloseTo(54, 3);
+    expect(r.stats.inner.w).toBeCloseTo(50, 3);
+  });
+
+  it('sloped walls (scoop front) stay watertight and reach the back height', () => {
+    const r = buildBox(
+      m,
+      make({
+        walls: {
+          front: { mode: 'flat', height: 30 },
+          right: { mode: 'auto' },
+          back: { mode: 'flat', height: 90 },
+          left: { mode: 'auto' },
+        },
+      }),
+    );
+    expect(r.stats.genus).toBe(0);
+    expect(r.stats.outer.h).toBeCloseTo(90, 3);
+  });
+
+  it.each([
+    ['sharp corners', { cornerRadius: 0 }],
+    ['radius smaller than wall', { cornerRadius: 1, wallThickness: 3 }],
+    ['radius equals wall', { cornerRadius: 3, wallThickness: 3 }],
+    ['radius at half the side (stadium)', { width: 60, depth: 40, cornerRadius: 20 }],
+    ['oversized radius gets clamped', { cornerRadius: 400 }],
+    ['oversized wall gets clamped', { width: 20, depth: 20, wallThickness: 20 }],
+    ['no chamfer', { bottomChamfer: 0 }],
+    ['tiny box', { width: 5, depth: 5, wallThickness: 0.8, cornerRadius: 1, walls: flat(3) }],
+  ] as const)('edge case: %s is manifold', (_name, over) => {
+    const r = buildBox(m, make(over as Partial<BoxParams>));
+    expect(r.stats.genus).toBe(0);
+    expect(r.stats.volume).toBeGreaterThan(0);
+  });
+
+  it('random parameters within schema bounds always produce a watertight cup', () => {
+    let seed = 1234;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const range = (a: number, b: number) => a + (b - a) * rnd();
+    for (let i = 0; i < 100; i++) {
+      const p = make({
+        width: range(5, 300),
+        depth: range(5, 300),
+        wallThickness: range(0.4, 6),
+        floorThickness: range(0.4, 5),
+        cornerRadius: range(0, 60),
+        bottomChamfer: range(0, 2),
+        walls: {
+          front: { mode: 'flat', height: range(1, 150) },
+          right: rnd() < 0.5 ? { mode: 'auto' } : { mode: 'slope', start: range(1, 150), end: range(1, 150) },
+          back: { mode: 'flat', height: range(1, 150) },
+          left: { mode: 'auto' },
+        },
+        cornerTransition: rnd() < 0.5 ? 'linear' : 'smooth',
+      });
+      const r = buildBox(m, p, rnd() < 0.5 ? 'preview' : 'full');
+      expect(r.stats.genus, JSON.stringify(p)).toBe(0);
+      expect(r.stats.volume, JSON.stringify(p)).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe('derive', () => {
+  it('auto walls slope between neighbours', () => {
+    const d = derive(
+      make({
+        walls: { front: { mode: 'flat', height: 30 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 90 }, left: { mode: 'auto' } },
+      }),
+    );
+    expect(d.wallEnds[1]).toEqual({ start: 30, end: 90 });
+    expect(d.wallEnds[3]).toEqual({ start: 90, end: 30 });
+  });
+
+  it('warns instead of throwing on oversized radius', () => {
+    const d = derive(make({ cornerRadius: 400 }));
+    expect(d.warnings.some((w) => w.id === 'radius-clamped')).toBe(true);
+  });
+});
+
+describe('encodeStl', () => {
+  it('writes a binary STL of the right length', () => {
+    const r = buildBox(m, DEFAULT_PARAMS);
+    const buf = encodeStl(r.positions, r.indices);
+    const tris = r.indices.length / 3;
+    expect(buf.byteLength).toBe(84 + 50 * tris);
+    expect(new DataView(buf).getUint32(80, true)).toBe(tris);
+  });
+});
