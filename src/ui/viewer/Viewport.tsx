@@ -44,6 +44,40 @@ function BoxMesh() {
   );
 }
 
+function LidMesh() {
+  const lid = useBoxStore((s) => s.build.result?.lid ?? null);
+  const { lidView, lidAngle, display } = useViewStore();
+  const geometry = useMemo(() => {
+    if (!lid) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(lid.positions, 3));
+    g.setIndex(new THREE.BufferAttribute(lid.indices, 1));
+    return toCreasedNormals(g, THREE.MathUtils.degToRad(35));
+  }, [lid]);
+  if (!lid || !geometry) return null;
+
+  const mesh = (
+    <mesh geometry={geometry} castShadow receiveShadow>
+      <meshStandardMaterial color="#a9a79f" roughness={0.72} metalness={0.02} wireframe={display === 'wire'} />
+      {display === 'solid' && <Edges threshold={35} color="#2a2a28" lineWidth={1} />}
+    </mesh>
+  );
+  if (lidView === 'print') return mesh;
+
+  // Closed pose is the print layout flipped back over the X axis (see layoutLid), optionally swung about the hinge axis.
+  const closed = (
+    <group position={[0, lid.ty, lid.tz]} rotation={[Math.PI, 0, 0]}>
+      {mesh}
+    </group>
+  );
+  if (!lid.hinge) return closed;
+  return (
+    <group position={[0, lid.hinge.y, lid.hinge.z]} rotation={[-THREE.MathUtils.degToRad(lidAngle), 0, 0]}>
+      <group position={[0, -lid.hinge.y, -lid.hinge.z]}>{closed}</group>
+    </group>
+  );
+}
+
 function DimLabels() {
   const o = useBoxStore((s) => s.build.result?.stats.outer);
   const dims = useViewStore((s) => s.dims);
@@ -61,6 +95,7 @@ function DimLabels() {
 function ViewControls() {
   const v = useViewStore();
   const o = useBoxStore((s) => s.build.result?.stats.outer);
+  const lid = useBoxStore((s) => s.build.result?.lid ?? null);
   const half = v.section.axis === 'y' ? (o?.d ?? 80) / 2 : (o?.w ?? 120) / 2;
   const seg = <T extends string>(label: string, value: T, options: [T, string][], on: (x: T) => void) => (
     <div className="segmented" role="radiogroup" aria-label={label}>
@@ -75,6 +110,17 @@ function ViewControls() {
       {seg('Section', v.section.axis ?? 'off', [['off', 'No cut'], ['x', 'Cut X'], ['y', 'Cut Y']], (a) => v.set({ section: { axis: a === 'off' ? null : a, pos: 0 } }))}
       {v.section.axis && (
         <input type="range" aria-label="Section position" min={-half} max={half} step={0.5} value={v.section.pos} onChange={(e) => v.set({ section: { ...v.section, pos: Number(e.target.value) } })} />
+      )}
+      {lid && (
+        <>
+          {seg('Lid position', v.lidView, [['closed', 'Lid on'], ['print', 'Print layout']], (lidView) => v.set({ lidView }))}
+          {lid.hinge && v.lidView === 'closed' && (
+            <label>
+              Open {Math.round(v.lidAngle)}°{' '}
+              <input type="range" aria-label="Lid opening angle" min={0} max={170} step={1} value={v.lidAngle} onChange={(e) => v.set({ lidAngle: Number(e.target.value) })} />
+            </label>
+          )}
+        </>
       )}
       <label><input type="checkbox" checked={v.dims} onChange={(e) => v.set({ dims: e.target.checked })} /> Dimensions</label>
     </div>
@@ -106,6 +152,7 @@ export function Viewport() {
         <directionalLight position={[-200, 150, 80]} intensity={0.5} />
 
         <BoxMesh />
+        <LidMesh />
         <DimLabels />
 
         <Grid

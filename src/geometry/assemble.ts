@@ -3,6 +3,7 @@ import { derive, type Derived, type Warning } from '../model/derive';
 import type { BoxParams } from '../model/schema';
 import { buildDividers } from './dividers';
 import { heightAt } from './heights';
+import { buildLidParts, layoutLid } from './lid';
 import { arcSegmentsFor, ringPoints, type Footprint } from './path';
 import { wallProfile } from './profile';
 import { sweepShell } from './shell';
@@ -18,9 +19,23 @@ export type BuildStats = {
   genus: number;
 };
 
+export type LidResult = {
+  /** Print layout: top face down, placed beside the box. */
+  positions: Float32Array;
+  indices: Uint32Array;
+  /** Map a print-layout point back to the closed pose: (x, −(y − ty)…) — see `layoutLid`. */
+  ty: number;
+  tz: number;
+  /** Hinge axis in the closed pose, or null. */
+  hinge: { y: number; z: number } | null;
+  volume: number;
+  triangles: number;
+};
+
 export type BuildResult = {
   positions: Float32Array;
   indices: Uint32Array;
+  lid: LidResult | null;
   stats: BuildStats;
   warnings: Warning[];
 };
@@ -43,17 +58,41 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
     const shell = track(buildShell(m, fp, d, quality));
     const floor = track(buildFloor(m, fp, d));
     const dividers = buildDividers(m, fp, d);
-    const body = track(m.Manifold.union(shell, floor));
-    const box = dividers ? track(m.Manifold.union(body, track(dividers))) : body;
+    const lidParts = buildLidParts(m, fp, d);
+    if (lidParts) {
+      track(lidParts.lid);
+      if (lidParts.boxHinge) track(lidParts.boxHinge);
+    }
+    const base = track(m.Manifold.union(shell, floor));
+    const withDividers = dividers ? track(m.Manifold.union(base, track(dividers))) : base;
+    const box = lidParts?.boxHinge ? track(m.Manifold.union(withDividers, lidParts.boxHinge)) : withDividers;
 
     const status = box.status();
     if (status !== 'NoError') throw new Error(`Geometry kernel error: ${status}`);
 
     const mesh = box.getMesh();
     const bb = box.boundingBox();
+
+    let lid: LidResult | null = null;
+    if (lidParts) {
+      const placed = layoutLid(lidParts.lid, d, bb.max[1]);
+      track(placed.solid);
+      const lm = placed.solid.getMesh();
+      if (placed.solid.status() !== 'NoError') throw new Error(`Lid geometry error: ${placed.solid.status()}`);
+      lid = {
+        positions: lm.vertProperties.slice(),
+        indices: lm.triVerts.slice(),
+        ty: placed.ty,
+        tz: placed.tz,
+        hinge: lidParts.hinge ? { y: lidParts.hinge.y, z: lidParts.hinge.z } : null,
+        volume: placed.solid.volume(),
+        triangles: lm.triVerts.length / 3,
+      };
+    }
     return {
       positions: mesh.vertProperties.slice(),
       indices: mesh.triVerts.slice(),
+      lid,
       stats: {
         outer: { w: bb.max[0] - bb.min[0], d: bb.max[1] - bb.min[1], h: bb.max[2] - bb.min[2] },
         inner: { w: d.innerW, d: d.innerD },

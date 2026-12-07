@@ -46,6 +46,21 @@ export const RimSchema = z.object({
 });
 export type Rim = z.infer<typeof RimSchema>;
 
+export const LidSchema = z.object({
+  mode: z.enum(['none', 'friction', 'hinged']).default('none'),
+  /** Lid plate thickness, mm. */
+  thickness: z.number().min(1).max(6).default(2),
+  /** Gap between the lid's inner rib and the cavity wall, mm. */
+  clearance: z.number().min(0).max(1).default(0.2),
+  /** Filament used as the hinge pin, mm. */
+  pinDiameter: z.number().min(1).max(4).default(1.75),
+  /** Extra room in the pin hole, mm (total, on the diameter). */
+  pinClearance: z.number().min(0).max(0.8).default(0.25),
+  /** Hinge segments along the back wall (odd; lid ends, box middle). */
+  knuckles: z.number().int().min(3).max(7).default(3),
+});
+export type Lid = z.infer<typeof LidSchema>;
+
 export const PrinterSchema = z.object({
   bedX: z.number().min(20).max(2000).default(256),
   bedY: z.number().min(20).max(2000).default(256),
@@ -77,6 +92,7 @@ export const BoxParamsSchema = z.object({
     }),
   cornerTransition: z.enum(['linear', 'smooth', 'step']).default('smooth'),
   rim: RimSchema.default(RimSchema.parse({})),
+  lid: LidSchema.default(LidSchema.parse({})),
   printer: PrinterSchema.default(PrinterSchema.parse({})),
   dividers: DividersSchema.default(DividersSchema.parse({})),
 });

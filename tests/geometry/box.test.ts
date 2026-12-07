@@ -444,3 +444,135 @@ describe('design presets', () => {
     expect(d.warnings.some((w) => w.id === 'bed-size')).toBe(true);
   });
 });
+
+describe('lids and hinges', () => {
+  const base = { width: 100, depth: 70, wallThickness: 2.4, floorThickness: 2, cornerRadius: 6, walls: flat(40) } as const;
+  const hinged = (over: Partial<BoxParams['lid']> = {}): BoxParams['lid'] => ({ ...DEFAULT_PARAMS.lid, mode: 'hinged', ...over });
+  const toM = (pos: Float32Array, idx: Uint32Array) => m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: pos, triVerts: idx }));
+
+  /** The lid mesh mapped back to its closed pose on the box. */
+  const closedLid = (r: ReturnType<typeof buildBox>) => {
+    const lid = r.lid!;
+    return toM(lid.positions, lid.indices).rotate([180, 0, 0]).translate([0, lid.ty, lid.tz]);
+  };
+
+  it('no lid by default', () => {
+    expect(buildBox(m, make({ ...base })).lid).toBeNull();
+  });
+
+  it('friction lid: one solid, sits on the rim and its rib clears the cavity', () => {
+    const p = make({ ...base, lid: { ...DEFAULT_PARAMS.lid, mode: 'friction' } });
+    const r = buildBox(m, p);
+    const box = toM(r.positions, r.indices);
+    const lid = closedLid(r);
+    expect(lid.decompose().length).toBe(1);
+    expect(m.Manifold.intersection(box, lid).volume()).toBeLessThan(0.5);
+    // Lowering it 1 mm must collide with the rim: it really rests on the wall tops.
+    expect(m.Manifold.intersection(box, lid.translate([0, 0, -1])).volume()).toBeGreaterThan(20);
+    // Shifting 1 mm sideways must hit the rib (the rib locates the lid).
+    expect(m.Manifold.intersection(box, lid.translate([1, 0, 0])).volume()).toBeGreaterThan(0.3);
+    expect(r.lid!.hinge).toBeNull();
+  });
+
+  it('hinged lid: box and lid are each one solid and do not interfere', () => {
+    const r = buildBox(m, make({ ...base, lid: hinged() }));
+    expect(r.lid!.hinge).not.toBeNull();
+    const box = toM(r.positions, r.indices);
+    const lid = closedLid(r);
+    expect(box.decompose().length).toBe(1);
+    expect(lid.decompose().length).toBe(1);
+    expect(m.Manifold.intersection(box, lid).volume()).toBeLessThan(0.5);
+  });
+
+  it('the pin hole lines up through every knuckle (a straight filament fits)', () => {
+    const r = buildBox(m, make({ ...base, lid: hinged() }));
+    const h = r.lid!.hinge!;
+    const box = toM(r.positions, r.indices);
+    const lid = closedLid(r);
+    // 1.75 mm filament, stopping short of the closed end.
+    const len = 100 * 0.6 - 2;
+    const pin = m.Manifold.cylinder(len, 1.75 / 2, 1.75 / 2, 32).rotate([0, 90, 0]).translate([-30, h.y, h.z]);
+    expect(m.Manifold.intersection(pin, box).volume()).toBeLessThan(0.01);
+    expect(m.Manifold.intersection(pin, lid).volume()).toBeLessThan(0.01);
+    // …but a fatter 3 mm rod must collide, so the test is not vacuous.
+    const fat = m.Manifold.cylinder(len, 1.5, 1.5, 32).rotate([0, 90, 0]).translate([-30, h.y, h.z]);
+    expect(m.Manifold.intersection(fat, box).volume() + m.Manifold.intersection(fat, lid).volume()).toBeGreaterThan(1);
+  });
+
+  it('the lid swings open to 170° without hitting the box', () => {
+    const r = buildBox(m, make({ ...base, lid: hinged() }));
+    const h = r.lid!.hinge!;
+    const box = toM(r.positions, r.indices);
+    const lid = closedLid(r);
+    for (const deg of [10, 30, 60, 90, 120, 150, 170]) {
+      // Rotating about the +X axis by −deg lifts the front of the lid.
+      const open = lid.translate([0, -h.y, -h.z]).rotate([-deg, 0, 0]).translate([0, h.y, h.z]);
+      expect(m.Manifold.intersection(box, open).volume(), `${deg}°`).toBeLessThan(0.5);
+    }
+  });
+
+  it('3MF holds the box and the lid as two objects with two build items', async () => {
+    const { unzipSync, strFromU8 } = await import('fflate');
+    const { encodeThreeMfObjects } = await import('../../src/export/threemf');
+    const r = buildBox(m, make({ ...base, lid: hinged() }));
+    const files = unzipSync(encodeThreeMfObjects([
+      { name: 'box', positions: r.positions, indices: r.indices },
+      { name: 'lid', positions: r.lid!.positions, indices: r.lid!.indices },
+    ]));
+    const xml = strFromU8(files['3D/3dmodel.model']);
+    expect((xml.match(/<object /g) ?? []).length).toBe(2);
+    expect((xml.match(/<item /g) ?? []).length).toBe(2);
+    expect((xml.match(/<triangle /g) ?? []).length).toBe((r.indices.length + r.lid!.indices.length) / 3);
+  });
+
+  it('lid is laid out upside down beside the box', () => {
+    const r = buildBox(m, make({ ...base, lid: hinged() }));
+    const pos = r.lid!.positions;
+    let minZ = Infinity;
+    let minY = Infinity;
+    for (let i = 0; i < pos.length; i += 3) {
+      minZ = Math.min(minZ, pos[i + 2]);
+      minY = Math.min(minY, pos[i + 1]);
+    }
+    expect(minZ).toBeCloseTo(0, 3);
+    expect(minY).toBeGreaterThan(r.stats.outer.d / 2 + 5);
+  });
+
+  it.each([
+    ['uneven walls', { walls: { front: { mode: 'flat', height: 30 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 60 }, left: { mode: 'auto' } } }],
+    ['bead rim', { rim: { style: 'bead', size: 4, clearance: 0.2 } }],
+    ['stack lip rim', { rim: { style: 'lip', size: 1, clearance: 0.2 } }],
+  ] as const)('lid is refused with a warning for %s', (_n, over) => {
+    const r = buildBox(m, make({ ...base, ...(over as Partial<BoxParams>), lid: hinged() }));
+    expect(r.lid).toBeNull();
+    expect(r.warnings.some((w) => w.id === 'lid-unsupported')).toBe(true);
+  });
+
+  it('falls back to a friction lid when the back wall is too short for a hinge', () => {
+    const r = buildBox(m, make({ ...base, width: 30, depth: 30, cornerRadius: 12, lid: hinged() }));
+    expect(r.lid).not.toBeNull();
+    expect(r.lid!.hinge).toBeNull();
+    expect(r.warnings.some((w) => w.id === 'hinge-short')).toBe(true);
+  });
+
+  it('random lids on random boxes build without kernel errors', () => {
+    let seed = 5;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const range = (a: number, b: number) => a + (b - a) * rnd();
+    for (let i = 0; i < 60; i++) {
+      const p = make({
+        width: range(20, 200),
+        depth: range(20, 200),
+        wallThickness: range(1.2, 4),
+        floorThickness: range(0.8, 4),
+        cornerRadius: range(0, 30),
+        walls: flat(range(8, 90)),
+        rim: { style: (['flat', 'rounded', 'chamfer'] as const)[Math.floor(rnd() * 3)], size: range(0.2, 1.5), clearance: 0.2 },
+        lid: { ...DEFAULT_PARAMS.lid, mode: rnd() < 0.5 ? 'friction' : 'hinged', thickness: range(1, 4), knuckles: [3, 4, 5, 7][Math.floor(rnd() * 4)] },
+      });
+      const r = buildBox(m, p, rnd() < 0.5 ? 'preview' : 'full');
+      expect(r.lid, JSON.stringify(p)).not.toBeNull();
+      expect(r.lid!.volume).toBeGreaterThan(0);
+    }
+  });
+});

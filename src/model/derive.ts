@@ -29,8 +29,66 @@ export type Derived = {
     heightValue: number;
     followOffset: number;
   };
+  lid: DerivedLid;
   warnings: Warning[];
 };
+
+export type DerivedLid = {
+  mode: 'none' | 'friction' | 'hinged';
+  thickness: number;
+  /** Height of the wall line the lid sits on. */
+  rimZ: number;
+  clearance: number;
+  ribH: number;
+  ribT: number;
+  /** Null when there is no hinge (mode ≠ hinged or it does not fit). */
+  hinge: null | { len: number; knuckles: number; pinR: number; barrelR: number };
+};
+
+export const HINGE_GAP = 0.4;
+
+function resolveLid(
+  lid: BoxParams['lid'],
+  d: { outerW: number; innerMin: number; rOuter: number; wall: number; floor: number; rimZ: number; flatWalls: boolean; rimStyle: string },
+  warn: (id: string, msg: string) => void,
+): DerivedLid {
+  const none: DerivedLid = { mode: 'none', thickness: lid.thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH: 0, ribT: 0, hinge: null };
+  if (lid.mode === 'none') return none;
+  if (!d.flatWalls) {
+    warn('lid-unsupported', 'A lid needs all four walls at the same height.');
+    return none;
+  }
+  if (d.rimStyle === 'bead' || d.rimStyle === 'lip') {
+    warn('lid-unsupported', `A lid is not supported with a ${d.rimStyle} rim — use flat, rounded or chamfer.`);
+    return none;
+  }
+  const ribT = 1.2;
+  let ribH = Math.min(3, d.rimZ - d.floor - 1);
+  if (ribH < 1 || d.innerMin < 2 * (lid.clearance + ribT) + 2) {
+    warn('lid-no-rib', 'Too small for the lid’s locating rib — the lid will be a plain plate.');
+    ribH = 0;
+  }
+  let hinge: DerivedLid['hinge'] = null;
+  let mode = lid.mode;
+  if (lid.mode === 'hinged') {
+    const pinR = (lid.pinDiameter + lid.pinClearance) / 2;
+    const barrelR = pinR + 1.6;
+    const straight = d.outerW - 2 * d.rOuter; // straight part of the back wall
+    const len = Math.min(0.6 * d.outerW, straight - 2);
+    let n = lid.knuckles % 2 === 0 ? lid.knuckles - 1 : lid.knuckles;
+    const seg = (k: number) => (len - (k - 1) * HINGE_GAP) / k;
+    while (n > 3 && seg(n) < 5) n -= 2;
+    if (seg(n) < 4) {
+      warn('hinge-short', `The straight part of the back wall is too short for a hinge (needs about ${(3 * 4 + 2 * HINGE_GAP + 2 + 2 * d.rOuter).toFixed(0)} mm of width) — using a friction lid.`);
+      mode = 'friction';
+    } else {
+      hinge = { len, knuckles: n, pinR, barrelR };
+      const need = len - 1;
+      warn('hinge-pin', `Hinge pin: cut about ${need.toFixed(0)} mm of ${lid.pinDiameter} mm filament. Push it in from the left; the right end is closed.`);
+    }
+  }
+  return { mode, thickness: lid.thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH, ribT, hinge };
+}
 
 /** Clamp rim parameters so the profile can never self-intersect; bead falls back to rounded when it would not overhang. */
 function resolveRim(
@@ -152,6 +210,7 @@ export function derive(p: BoxParams): Derived {
   }
 
   const bed = p.printer;
+
   const fitsFlat = (outerW <= bed.bedX && outerD <= bed.bedY) || (outerW <= bed.bedY && outerD <= bed.bedX);
   if (!fitsFlat) warn('bed-size', `Footprint ${outerW.toFixed(0)} × ${outerD.toFixed(0)} mm is larger than the ${bed.bedX} × ${bed.bedY} mm bed.`);
 
@@ -173,6 +232,21 @@ export function derive(p: BoxParams): Derived {
 
   const rim = resolveRim(p.rim, wall, Math.min(outerW, outerD) - 2 * wall, minHeight - chamfer, floor, warn);
 
+  const lid = resolveLid(
+    p.lid,
+    {
+      outerW,
+      innerMin: Math.min(outerW, outerD) - 2 * wall,
+      rOuter,
+      wall,
+      floor,
+      rimZ: maxHeight,
+      flatWalls: maxHeight - minHeight < 0.01,
+      rimStyle: rim.style,
+    },
+    warn,
+  );
+
   const innerW = outerW - 2 * wall;
   const innerD = outerD - 2 * wall;
   const dv = p.dividers;
@@ -193,6 +267,7 @@ export function derive(p: BoxParams): Derived {
     wallEnds,
     cornerTransition: p.cornerTransition,
     rim,
+    lid,
     maxHeight,
     minHeight,
     warnings,

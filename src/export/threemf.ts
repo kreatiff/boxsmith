@@ -17,32 +17,55 @@ export type ThreeMfOptions = {
   place?: { x: number; y: number };
 };
 
-const esc = (s: string) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
+export type ThreeMfObject = { name: string; positions: Float32Array; indices: Uint32Array };
 
-/** Encode an indexed triangle mesh as a 3MF package (millimetres). */
-export function encodeThreeMf(positions: Float32Array, indices: Uint32Array, opts: ThreeMfOptions = {}): Uint8Array {
-  const parts: string[] = [];
-  parts.push(
-    `<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n`,
-    `<metadata name="Title">${esc(opts.title ?? 'Box')}</metadata>\n<metadata name="Application">box-designer</metadata>\n`,
-    `<resources>\n<object id="1" type="model" name="${esc(opts.title ?? 'Box')}">\n<mesh>\n<vertices>\n`,
-  );
-  const f = (n: number) => String(Math.round(n * 1e5) / 1e5);
-  const verts: string[] = [];
-  for (let i = 0; i < positions.length; i += 3) verts.push(`<vertex x="${f(positions[i])}" y="${f(positions[i + 1])}" z="${f(positions[i + 2])}"/>`);
-  parts.push(verts.join('\n'), '\n</vertices>\n<triangles>\n');
-  const tris: string[] = [];
-  for (let i = 0; i < indices.length; i += 3) tris.push(`<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`);
-  parts.push(tris.join('\n'), '\n</triangles>\n</mesh>\n</object>\n</resources>\n');
+const esc = (s: string) => s.replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' })[c]!);
+const num = (n: number) => String(Math.round(n * 1e5) / 1e5);
+
+/** Encode one or more indexed triangle meshes as a 3MF package (millimetres), one build item per mesh. */
+export function encodeThreeMfObjects(objects: ThreeMfObject[], opts: ThreeMfOptions = {}): Uint8Array {
   const p = opts.place ?? { x: 0, y: 0 };
-  parts.push(`<build>\n<item objectid="1" transform="1 0 0 0 1 0 0 0 1 ${f(p.x)} ${f(p.y)} 0"/>\n</build>\n</model>\n`);
+  const title = opts.title ?? 'Box';
+  const out: string[] = [];
+  out.push(
+    '<?xml version="1.0" encoding="UTF-8"?>\n',
+    '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n',
+    `<metadata name="Title">${esc(title)}</metadata>\n`,
+    '<metadata name="Application">box-designer</metadata>\n',
+    '<resources>\n',
+  );
+  objects.forEach((o, k) => {
+    const verts: string[] = [];
+    for (let i = 0; i < o.positions.length; i += 3) {
+      verts.push(`<vertex x="${num(o.positions[i])}" y="${num(o.positions[i + 1])}" z="${num(o.positions[i + 2])}"/>`);
+    }
+    const tris: string[] = [];
+    for (let i = 0; i < o.indices.length; i += 3) {
+      tris.push(`<triangle v1="${o.indices[i]}" v2="${o.indices[i + 1]}" v3="${o.indices[i + 2]}"/>`);
+    }
+    out.push(
+      `<object id="${k + 1}" type="model" name="${esc(o.name)}">\n<mesh>\n<vertices>\n`,
+      verts.join('\n'),
+      '\n</vertices>\n<triangles>\n',
+      tris.join('\n'),
+      '\n</triangles>\n</mesh>\n</object>\n',
+    );
+  });
+  out.push('</resources>\n<build>\n');
+  objects.forEach((_, k) => out.push(`<item objectid="${k + 1}" transform="1 0 0 0 1 0 0 0 1 ${num(p.x)} ${num(p.y)} 0"/>\n`));
+  out.push('</build>\n</model>\n');
 
   return zipSync(
     {
       '[Content_Types].xml': strToU8(CONTENT_TYPES),
       '_rels/.rels': strToU8(RELS),
-      '3D/3dmodel.model': strToU8(parts.join('')),
+      '3D/3dmodel.model': strToU8(out.join('')),
     },
     { level: 6 },
   );
+}
+
+/** Encode a single indexed triangle mesh as a 3MF package (millimetres). */
+export function encodeThreeMf(positions: Float32Array, indices: Uint32Array, opts: ThreeMfOptions = {}): Uint8Array {
+  return encodeThreeMfObjects([{ name: opts.title ?? 'Box', positions, indices }], opts);
 }

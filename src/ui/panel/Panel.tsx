@@ -5,6 +5,7 @@ import { WALL_IDS } from '../../model/schema';
 import { WallHeightsSection } from './WallHeightsSection';
 import { DividersSection } from './DividersSection';
 import { RimSection } from './RimSection';
+import { LidSection } from './LidSection';
 
 function Section({ title, children, open = true }: { title: string; children: ReactNode; open?: boolean }) {
   return (
@@ -53,6 +54,10 @@ export function Panel() {
 
       <Section title="Dividers">
         <DividersSection />
+      </Section>
+
+      <Section title="Lid">
+        <LidSection />
       </Section>
 
       <Section title="Rim & printer">

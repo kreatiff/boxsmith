@@ -4,7 +4,7 @@ import { DEFAULT_PARAMS, parseParams } from '../model/schema';
 import { DESIGN_PRESETS } from '../model/presets';
 import { shareUrl } from '../model/urlState';
 import { encodeStl } from '../export/stl';
-import { encodeThreeMf } from '../export/threemf';
+import { encodeThreeMfObjects } from '../export/threemf';
 import { downloadBlob, exportFilename } from '../export/download';
 
 export function Toolbar() {
@@ -23,10 +23,14 @@ export function Toolbar() {
   };
 
   const exportStl = () => result && downloadBlob(encodeStl(result.positions, result.indices), exportFilename(params, 'stl'), 'model/stl');
+  const exportLidStl = () => result?.lid && downloadBlob(encodeStl(result.lid.positions, result.lid.indices), exportFilename(params, 'lid.stl'), 'model/stl');
   const export3mf = () => {
     if (!result) return;
     const place = { x: params.printer.bedX / 2, y: params.printer.bedY / 2 };
-    const data = encodeThreeMf(result.positions, result.indices, { title: exportFilename(params, '').slice(0, -1), place });
+    const title = exportFilename(params, '').slice(0, -1);
+    const objects = [{ name: title, positions: result.positions, indices: result.indices }];
+    if (result.lid) objects.push({ name: `${title} lid`, positions: result.lid.positions, indices: result.lid.indices });
+    const data = encodeThreeMfObjects(objects, { title, place });
     downloadBlob(data as BlobPart, exportFilename(params, '3mf'), 'model/3mf');
   };
   const saveJson = () => downloadBlob(JSON.stringify(params, null, 2), exportFilename(params, 'box.json'), 'application/json');
@@ -77,7 +81,8 @@ export function Toolbar() {
         <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => { void openJson(e.target.files?.[0]); e.target.value = ''; }} />
         <button className="ghost" onClick={share}>Share</button>
         <button className="ghost" onClick={() => load(DEFAULT_PARAMS)}>Reset</button>
-        <button className="ghost" onClick={exportStl} disabled={!result}>STL</button>
+        <button className="ghost" onClick={exportStl} disabled={!result}>{result?.lid ? 'Box STL' : 'STL'}</button>
+        {result?.lid && <button className="ghost" onClick={exportLidStl}>Lid STL</button>}
         <button className="primary" onClick={export3mf} disabled={!result}>Export 3MF</button>
       </div>
       {toast && <div className="toast" role="status">{toast}</div>}

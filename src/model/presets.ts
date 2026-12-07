@@ -73,6 +73,20 @@ export const DESIGN_PRESETS: DesignPreset[] = [
     },
   },
   {
+    id: 'hinged',
+    label: 'Hinged-lid box',
+    params: {
+      width: 100,
+      depth: 70,
+      wallThickness: 2,
+      floorThickness: 2,
+      cornerRadius: 6,
+      walls: { front: { mode: 'flat', height: 40 }, right: { mode: 'flat', height: 40 }, back: { mode: 'flat', height: 40 }, left: { mode: 'flat', height: 40 } },
+      rim: { style: 'rounded', size: 0.8, clearance: 0.2 },
+      lid: { mode: 'hinged', thickness: 2, clearance: 0.2, pinDiameter: 1.75, pinClearance: 0.25, knuckles: 3 },
+    },
+  },
+  {
     id: 'tray',
     label: 'Low tray',
     params: {
