@@ -1,4 +1,4 @@
-# Box Designer — Implementation Plan
+# Boxsmith — Implementation Plan
 
 A browser-based parametric box generator for 3D printing. You change parameters in a side panel, a live 3D preview updates, and you export a print-ready, watertight STL or 3MF.
 
@@ -216,7 +216,7 @@ buildBox(params) → { mesh: {positions: Float32Array, indices: Uint32Array}, st
 ### 7.1 Layout
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ Box Designer   [Presets ▾] [Undo][Redo]  [Share] [Export ▾]  │
+│ Boxsmith       [Presets ▾] [Undo][Redo]  [Share] [Export ▾]  │
 ├───────────────────┬──────────────────────────────────────────┤
 │ ▸ Dimensions      │                                          │
 │ ▸ Walls & Corners │          3D viewport                     │
@@ -267,7 +267,7 @@ Two linked views:
 ## 8. Project structure
 
 ```
-box-designer/
+boxsmith/
 ├─ index.html
 ├─ package.json / vite.config.ts / tsconfig.json
 ├─ src/

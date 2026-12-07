@@ -1,5 +1,5 @@
 /** Encode an indexed triangle mesh (mm units) as binary STL. */
-export function encodeStl(positions: Float32Array, indices: Uint32Array, header = 'box-designer'): ArrayBuffer {
+export function encodeStl(positions: Float32Array, indices: Uint32Array, header = 'boxsmith'): ArrayBuffer {
   const triCount = indices.length / 3;
   const buf = new ArrayBuffer(84 + triCount * 50);
   const view = new DataView(buf);

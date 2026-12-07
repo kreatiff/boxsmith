@@ -31,7 +31,7 @@ export function encodeThreeMfObjects(objects: ThreeMfObject[], opts: ThreeMfOpti
     '<?xml version="1.0" encoding="UTF-8"?>\n',
     '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">\n',
     `<metadata name="Title">${esc(title)}</metadata>\n`,
-    '<metadata name="Application">box-designer</metadata>\n',
+    '<metadata name="Application">boxsmith</metadata>\n',
     '<resources>\n',
   );
   objects.forEach((o, k) => {

@@ -72,7 +72,7 @@ export function Toolbar() {
   return (
     <header className="toolbar">
       <div className="brand">
-        <span className="logo" aria-hidden>▢</span> Box Designer
+        <span className="logo" aria-hidden>▢</span> Boxsmith
       </div>
       <div className="toolbar-actions">
         <select
