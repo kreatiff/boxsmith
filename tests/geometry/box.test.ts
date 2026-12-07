@@ -434,7 +434,14 @@ describe('design presets', () => {
     for (const pr of DESIGN_PRESETS) {
       const p = parseParams({ ...DEFAULT_PARAMS, ...pr.params });
       const r = buildBox(m, p);
-      expect(r.stats.genus, pr.id).toBe(0);
+      // Hinge knuckles have pin holes through them, so a hinged box is not a topological cup; it must still be one piece.
+      if (p.lid.mode === 'hinged') {
+        const mf = m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: r.positions, triVerts: r.indices }));
+        expect(mf.decompose().length, pr.id).toBe(1);
+        expect(r.lid, pr.id).not.toBeNull();
+      } else {
+        expect(r.stats.genus, pr.id).toBe(0);
+      }
       expect(r.warnings.filter((w) => w.id.startsWith('bed-')), pr.id).toEqual([]);
     }
   });
