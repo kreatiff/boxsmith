@@ -267,9 +267,9 @@ describe('dividers (phase 3)', () => {
 });
 
 describe('rim styles (phase 4)', () => {
-  const rimOf = (style: BoxParams['rim']['style'], size = 1): BoxParams['rim'] => ({ style, size });
+  const rimOf = (style: BoxParams['rim']['style'], size = 1): BoxParams['rim'] => ({ style, size, clearance: 0.2 });
 
-  it.each(['flat', 'rounded', 'chamfer', 'bead'] as const)('%s rim is manifold on sloped, rounded and sharp boxes', (style) => {
+  it.each(['flat', 'rounded', 'chamfer', 'bead', 'lip'] as const)('%s rim is manifold on sloped, rounded and sharp boxes', (style) => {
     for (const cornerRadius of [0, 3, 12]) {
       for (const pr of heightPresets(60)) {
         for (const size of [0.4, 1, 3, 6]) {
@@ -319,7 +319,7 @@ describe('rim styles (phase 4)', () => {
         bottomChamfer: range(0, 2),
         walls: { front: { mode: 'flat', height: range(3, 100) }, right: { mode: 'auto' }, back: { mode: 'flat', height: range(3, 100) }, left: { mode: 'auto' } },
         cornerTransition: (['linear', 'smooth', 'step'] as const)[Math.floor(rnd() * 3)],
-        rim: { style: (['flat', 'rounded', 'chamfer', 'bead'] as const)[Math.floor(rnd() * 4)], size: range(0.2, 12) },
+        rim: { style: (['flat', 'rounded', 'chamfer', 'bead', 'lip'] as const)[Math.floor(rnd() * 5)], size: range(0.2, 12), clearance: range(0, 0.6) },
         dividers: { ...DEFAULT_PARAMS.dividers, x: { mode: 'count', count: Math.floor(range(0, 3)) } },
       });
       const r = buildBox(m, p, rnd() < 0.5 ? 'preview' : 'full');
@@ -372,7 +372,7 @@ describe('3MF export and share URLs (phase 4)', () => {
 
   it('share string round-trips params, and garbage decodes to null', async () => {
     const { encodeParams, decodeParams, paramsFromHash } = await import('../../src/model/urlState');
-    const p = make({ width: 77, rim: { style: 'bead', size: 3 }, dividers: { ...DEFAULT_PARAMS.dividers, x: { mode: 'positions', positions: [10, 20] } } });
+    const p = make({ width: 77, rim: { style: 'bead', size: 3, clearance: 0.2 }, dividers: { ...DEFAULT_PARAMS.dividers, x: { mode: 'positions', positions: [10, 20] } } });
     expect(decodeParams(encodeParams(p))).toEqual(p);
     expect(paramsFromHash(`#p=${encodeParams(p)}`)).toEqual(p);
     expect(decodeParams('%%%')).toBeNull();
@@ -386,6 +386,44 @@ describe('3MF export and share URLs (phase 4)', () => {
     expect(p.width).toBe(90);
     expect(p.rim.style).toBe('flat');
     expect(p.dividers.x).toEqual({ mode: 'count', count: 0 });
+  });
+});
+
+describe('stacking lip', () => {
+  const stackBase = { width: 80, depth: 60, wallThickness: 2.4, floorThickness: 2, cornerRadius: 6, walls: flat(30) } as const;
+  const lip = (clearance: number): BoxParams['rim'] => ({ style: 'lip', size: 1.5, clearance });
+
+  const toManifold = (p: BoxParams) => {
+    const r = buildBox(m, p);
+    return m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: r.positions, triVerts: r.indices }));
+  };
+
+  it('is watertight and rises by the lip height above the wall line', () => {
+    const r = buildBox(m, make({ ...stackBase, rim: lip(0.2) }));
+    expect(r.stats.genus).toBe(0);
+    expect(r.stats.outer.h).toBeCloseTo(30 + 1.5, 3);
+  });
+
+  it('a second identical box sits on the first with no interference', () => {
+    const p = make({ ...stackBase, rim: lip(0.2) });
+    const lower = toManifold(p);
+    const upper = toManifold(p).translate([0, 0, 30]);
+    const overlap = m.Manifold.intersection(lower, upper);
+    expect(overlap.volume()).toBeLessThan(0.5);
+    // The upper box really rests on the lower one: it overlaps if lowered by the lip height.
+    const sunk = toManifold(p).translate([0, 0, 28.5]);
+    expect(m.Manifold.intersection(lower, sunk).volume()).toBeGreaterThan(5);
+    // Upper box is pinned sideways: shifting it 1 mm hits the tongue.
+    const shifted = toManifold(p).translate([1, 0, 30]);
+    expect(m.Manifold.intersection(lower, shifted).volume()).toBeGreaterThan(0.5);
+  });
+
+  it('clamps the lip to the floor thickness and warns about thin walls', () => {
+    const d = derive(make({ ...stackBase, floorThickness: 1.5, wallThickness: 1.6, rim: { style: 'lip', size: 3, clearance: 0.3 } }));
+    expect(d.rim.size).toBeLessThanOrEqual(1.1 + 1e-9);
+    expect(d.warnings.some((w) => w.id === 'lip-thin-wall')).toBe(true);
+    const thin = derive(make({ ...stackBase, floorThickness: 0.6, rim: lip(0.2) }));
+    expect(thin.rim.style).toBe('flat');
   });
 });
 

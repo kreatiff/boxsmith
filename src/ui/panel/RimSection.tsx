@@ -6,6 +6,7 @@ const STYLES = [
   ['rounded', 'Rounded'],
   ['chamfer', 'Chamfer'],
   ['bead', 'Bead'],
+  ['lip', 'Stack lip'],
 ] as const;
 
 export function RimSection() {
@@ -16,21 +17,30 @@ export function RimSection() {
     <>
       <div className="segmented" role="radiogroup" aria-label="Rim style">
         {STYLES.map(([m, label]) => (
-          <button key={m} role="radio" aria-checked={rim.style === m} className={rim.style === m ? 'on' : ''} onClick={() => set('rim', { ...rim, style: m, size: m === 'bead' && rim.size < 2 ? 3.2 : rim.size })}>
+          <button key={m} role="radio" aria-checked={rim.style === m} className={rim.style === m ? 'on' : ''} onClick={() => set('rim', { ...rim, style: m, size: m === 'bead' && rim.size < 2 ? 3.2 : m === 'lip' ? Math.min(rim.size, 1.2) : rim.size })}>
             {label}
           </button>
         ))}
       </div>
       {rim.style !== 'flat' && (
         <NumberField
-          label={rim.style === 'bead' ? 'Bead diameter' : rim.style === 'chamfer' ? 'Bevel size' : 'Rounding radius'}
+          label={rim.style === 'bead' ? 'Bead diameter' : rim.style === 'chamfer' ? 'Bevel size' : rim.style === 'lip' ? 'Lip height' : 'Rounding radius'}
           value={rim.size}
           onChange={(v) => set('rim', { ...rim, size: v })}
           min={0.2}
-          max={rim.style === 'bead' ? 12 : 4}
+          max={rim.style === 'bead' ? 12 : rim.style === 'lip' ? 3 : 4}
           step={0.1}
-          hint={rim.style === 'bead' ? 'A rolled lip that overhangs both faces. Bigger than ~2× the wall may need supports.' : 'Limited to half the wall thickness.'}
+          hint={
+            rim.style === 'bead'
+              ? 'A rolled lip that overhangs both faces. Bigger than ~2× the wall may need supports.'
+              : rim.style === 'lip'
+                ? 'Raised tongue on top of each wall; the underside has a matching groove, so identical boxes stack and stay put. Needs walls of ~2.4 mm or more and a floor over 0.8 mm. Overall height grows by the lip height.'
+                : 'Limited to half the wall thickness.'
+          }
         />
+      )}
+      {rim.style === 'lip' && (
+        <NumberField label="Fit clearance" value={rim.clearance} onChange={(v) => set('rim', { ...rim, clearance: v })} min={0} max={0.6} step={0.05} hint="Gap between tongue and groove. 0.2 suits most FDM printers; raise it if boxes bind." />
       )}
 
       <div className="subhead">Printer bed</div>

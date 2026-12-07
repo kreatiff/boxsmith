@@ -38,9 +38,11 @@ export const DividersSchema = z.object({
 export type Dividers = z.infer<typeof DividersSchema>;
 
 export const RimSchema = z.object({
-  style: z.enum(['flat', 'rounded', 'chamfer', 'bead']).default('flat'),
+  style: z.enum(['flat', 'rounded', 'chamfer', 'bead', 'lip']).default('flat'),
   /** Rounding radius / bevel size, or bead diameter, in mm. */
   size: z.number().min(0.2).max(20).default(1),
+  /** Stacking lip only: gap between tongue and groove, mm. */
+  clearance: z.number().min(0).max(1).default(0.2),
 });
 export type Rim = z.infer<typeof RimSchema>;
 

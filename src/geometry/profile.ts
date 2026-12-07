@@ -5,7 +5,7 @@
  */
 export type ProfileVertex = { inset: number; z: 'bottom' | 'top'; dz: number };
 
-export type RimSpec = { style: 'flat' | 'rounded' | 'chamfer' | 'bead'; size: number };
+export type RimSpec = { style: 'flat' | 'rounded' | 'chamfer' | 'bead' | 'lip'; size: number; clearance?: number };
 
 /** Wall cross-section for any rim style. `arcSteps` is the number of segments per quarter turn. */
 export function wallProfile(wall: number, chamfer: number, rim: RimSpec, arcSteps = 6): ProfileVertex[] {
@@ -47,6 +47,24 @@ export function wallProfile(wall: number, chamfer: number, rim: RimSpec, arcStep
       const a = a0 + (a1 - a0) * (i / n);
       t(wall / 2 + R * Math.cos(a), -R + R * Math.sin(a));
     }
+  }
+  if (rim.style === 'lip') {
+    // Tongue on the inner half of the wall top; matching groove on the underside of the inner half.
+    const L = rim.size;
+    const c = rim.clearance ?? 0.2;
+    top.length = 0;
+    t(0, 0);
+    t(wall / 2 + c, 0);
+    t(wall / 2 + c, L);
+    t(wall - c, L);
+    t(wall - c, 0);
+    t(wall, 0);
+    const tail: ProfileVertex[] = [
+      { inset: wall, z: 'bottom', dz: L },
+      { inset: wall / 2, z: 'bottom', dz: L },
+      { inset: wall / 2, z: 'bottom', dz: 0 },
+    ];
+    return dedupe([...base, ...top, ...tail]);
   }
   const tail: ProfileVertex[] = [{ inset: wall, z: 'bottom', dz: 0 }];
   return dedupe([...base, ...top, ...tail]);

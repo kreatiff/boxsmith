@@ -17,7 +17,7 @@ export type Derived = {
   /** Indexed 0..3 = front, right, back, left (CCW from front-left). */
   wallEnds: [WallEnds, WallEnds, WallEnds, WallEnds];
   cornerTransition: BoxParams['cornerTransition'];
-  rim: { style: BoxParams['rim']['style']; size: number };
+  rim: { style: BoxParams['rim']['style']; size: number; clearance: number };
   maxHeight: number;
   minHeight: number;
   dividers: {
@@ -38,21 +38,35 @@ function resolveRim(
   wall: number,
   innerMin: number,
   usableHeight: number,
+  floor: number,
   warn: (id: string, msg: string) => void,
 ): Derived['rim'] {
-  if (rim.style === 'flat') return { style: 'flat', size: 0 };
+  const c = rim.clearance;
+  if (rim.style === 'flat') return { style: 'flat', size: 0, clearance: c };
+  if (rim.style === 'lip') {
+    // The groove under the wall must stay below the floor top with 0.4 mm to spare, or the floor only touches the wall.
+    const room = Math.min(floor - 0.4, usableHeight / 3);
+    if (room < 0.2) {
+      warn('lip-floor-thin', 'Stacking lip needs a floor of at least 0.8 mm — using a flat rim instead.');
+      return { style: 'flat', size: 0, clearance: c };
+    }
+    const size = Math.min(rim.size, room);
+    if (size < rim.size) warn('rim-clamped', `Stacking lip height clamped to ${size.toFixed(1)} mm (limited by the floor thickness).`);
+    if (wall < 4 * c + 0.8) warn('lip-thin-wall', `Stacking lip needs a thicker wall (about ${(4 * c + 0.8).toFixed(1)} mm or more) to print a usable tongue.`);
+    return { style: 'lip', size, clearance: Math.min(c, wall / 4 - 0.01) };
+  }
   if (rim.style === 'bead') {
     const maxD = Math.max(wall, Math.min(usableHeight * 0.6, wall * 4, wall + innerMin / 2 - 1));
     const D = Math.min(rim.size, maxD);
     if (D < rim.size) warn('rim-clamped', `Bead diameter clamped to ${D.toFixed(1)} mm.`);
     if (D > wall * 2) warn('bead-overhang', 'Large bead: the underside overhangs a lot and may need supports.');
-    if (D <= wall + 0.05) return { style: 'rounded', size: wall / 2 };
-    return { style: 'bead', size: D };
+    if (D <= wall + 0.05) return { style: 'rounded', size: wall / 2, clearance: c };
+    return { style: 'bead', size: D, clearance: c };
   }
   const max = Math.min(wall / 2, usableHeight / 2);
   const size = Math.min(rim.size, max);
   if (size < rim.size) warn('rim-clamped', `Rim ${rim.style} size clamped to ${size.toFixed(2)} mm (half the wall thickness).`);
-  return { style: rim.style, size };
+  return { style: rim.style, size, clearance: c };
 }
 
 /** Resolve a divider set into sorted centre offsets (from the inner start edge), clamped inside the cavity. */
@@ -157,7 +171,7 @@ export function derive(p: BoxParams): Derived {
   }
   if (floor > minHeight - 0.4) floor = Math.max(0.4, minHeight - 0.4);
 
-  const rim = resolveRim(p.rim, wall, Math.min(outerW, outerD) - 2 * wall, minHeight - chamfer, warn);
+  const rim = resolveRim(p.rim, wall, Math.min(outerW, outerD) - 2 * wall, minHeight - chamfer, floor, warn);
 
   const innerW = outerW - 2 * wall;
   const innerD = outerD - 2 * wall;
