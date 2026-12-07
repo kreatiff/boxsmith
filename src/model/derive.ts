@@ -30,6 +30,8 @@ export type Derived = {
     followOffset: number;
   };
   lid: DerivedLid;
+  /** Thumb notches on the front wall: centre x (mm from the middle), scoop width and depth. */
+  notches: { wall: 0; x: number; width: number; depth: number }[];
   warnings: Warning[];
 };
 
@@ -41,6 +43,8 @@ export type DerivedLid = {
   clearance: number;
   ribH: number;
   ribT: number;
+  /** Set when the box has a stacking lip: the lid gets a matching groove instead of a rib. */
+  lip: null | { height: number; clearance: number };
   /** Null when there is no hinge (mode ≠ hinged or it does not fit). */
   hinge: null | { len: number; knuckles: number; pinR: number; barrelR: number };
 };
@@ -49,24 +53,31 @@ export const HINGE_GAP = 0.4;
 
 function resolveLid(
   lid: BoxParams['lid'],
-  d: { outerW: number; innerMin: number; rOuter: number; wall: number; floor: number; rimZ: number; flatWalls: boolean; rimStyle: string },
+  d: { outerW: number; innerMin: number; rOuter: number; wall: number; floor: number; rimZ: number; flatWalls: boolean; rimStyle: string; lipSize: number; lipClearance: number },
   warn: (id: string, msg: string) => void,
 ): DerivedLid {
-  const none: DerivedLid = { mode: 'none', thickness: lid.thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH: 0, ribT: 0, hinge: null };
+  const none: DerivedLid = { mode: 'none', thickness: lid.thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH: 0, ribT: 0, lip: null, hinge: null };
   if (lid.mode === 'none') return none;
   if (!d.flatWalls) {
     warn('lid-unsupported', 'A lid needs all four walls at the same height.');
     return none;
   }
-  if (d.rimStyle === 'bead' || d.rimStyle === 'lip') {
+  if (d.rimStyle === 'bead') {
     warn('lid-unsupported', `A lid is not supported with a ${d.rimStyle} rim — use flat, rounded or chamfer.`);
     return none;
   }
   const ribT = 1.2;
-  let ribH = Math.min(3, d.rimZ - d.floor - 1);
-  if (ribH < 1 || d.innerMin < 2 * (lid.clearance + ribT) + 2) {
+  const lip = d.rimStyle === 'lip' ? { height: d.lipSize, clearance: d.lipClearance } : null;
+  let ribH = lip ? 0 : Math.min(3, d.rimZ - d.floor - 1);
+  if (!lip && (ribH < 1 || d.innerMin < 2 * (lid.clearance + ribT) + 2)) {
     warn('lid-no-rib', 'Too small for the lid’s locating rib — the lid will be a plain plate.');
     ribH = 0;
+  }
+  // The groove on the underside of a lid for a stacking lip must leave 0.8 mm of plate above it.
+  let thickness = lid.thickness;
+  if (lip && thickness < lip.height + 0.8) {
+    thickness = lip.height + 0.8;
+    warn('lid-thick', `Lid thickness raised to ${thickness.toFixed(1)} mm to fit the stacking-lip groove.`);
   }
   let hinge: DerivedLid['hinge'] = null;
   let mode = lid.mode;
@@ -87,7 +98,36 @@ function resolveLid(
       warn('hinge-pin', `Hinge pin: cut about ${need.toFixed(0)} mm of ${lid.pinDiameter} mm filament. Push it in from the left; the right end is closed.`);
     }
   }
-  return { mode, thickness: lid.thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH, ribT, hinge };
+  return { mode, thickness, rimZ: d.rimZ, clearance: lid.clearance, ribH, ribT, lip, hinge };
+}
+
+function resolveNotches(
+  notch: BoxParams['notch'],
+  d: { outerW: number; rOuter: number; floor: number; minHeight: number },
+  warn: (id: string, msg: string) => void,
+): Derived['notches'] {
+  if (notch.mode === 'none') return [];
+  const straight = d.outerW - 2 * d.rOuter; // straight part of the front wall
+  const two = notch.mode === 'two';
+  // Two notches must not overlap each other (1.5 mm of wall between), nor run into the corner arcs.
+  const maxWidth = two ? Math.min(straight - 2, 2 * notch.offset - 1.5) : straight - 2;
+  const width = Math.min(notch.width, maxWidth);
+  const depth = Math.min(notch.depth, width / 2, d.minHeight - d.floor - 1);
+  if (width < 6 || depth < 1.5) {
+    warn('notch-small', 'No room for thumb notches on the front wall — widen the box, reduce the corner radius, or raise the walls.');
+    return [];
+  }
+  let xs = [0];
+  if (two) {
+    const off = Math.min(notch.offset, straight / 2 - 1 - width / 2);
+    if (off < width / 2 + 0.75) {
+      warn('notch-small', 'Not enough room for two thumb notches on the front wall.');
+      return [];
+    }
+    xs = [-off, off];
+  }
+  if (width < notch.width || depth < notch.depth) warn('notch-clamped', `Thumb notch clamped to ${width.toFixed(0)} × ${depth.toFixed(1)} mm to fit.`);
+  return xs.map((x) => ({ wall: 0, x, width, depth }));
 }
 
 /** Clamp rim parameters so the profile can never self-intersect; bead falls back to rounded when it would not overhang. */
@@ -243,6 +283,8 @@ export function derive(p: BoxParams): Derived {
       rimZ: maxHeight,
       flatWalls: maxHeight - minHeight < 0.01,
       rimStyle: rim.style,
+      lipSize: rim.size,
+      lipClearance: rim.clearance,
     },
     warn,
   );
@@ -268,6 +310,7 @@ export function derive(p: BoxParams): Derived {
     cornerTransition: p.cornerTransition,
     rim,
     lid,
+    notches: resolveNotches(p.notch, { outerW, rOuter, floor, minHeight }, warn),
     maxHeight,
     minHeight,
     warnings,

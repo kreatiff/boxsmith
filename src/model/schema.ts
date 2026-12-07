@@ -61,6 +61,18 @@ export const LidSchema = z.object({
 });
 export type Lid = z.infer<typeof LidSchema>;
 
+export const NotchSchema = z.object({
+  /** none; one centred on the front wall; or two on the front wall, spread out toward the sides. */
+  mode: z.enum(['none', 'one', 'two']).default('none'),
+  /** Opening width along the wall, mm. */
+  width: z.number().min(6).max(80).default(16),
+  /** How far the scoop dips below the wall top, mm (never more than half the width). */
+  depth: z.number().min(1.5).max(30).default(6),
+  /** Two notches only: distance of each notch centre from the middle of the wall, mm. */
+  offset: z.number().min(5).max(400).default(30),
+});
+export type Notch = z.infer<typeof NotchSchema>;
+
 export const PrinterSchema = z.object({
   bedX: z.number().min(20).max(2000).default(256),
   bedY: z.number().min(20).max(2000).default(256),
@@ -93,6 +105,7 @@ export const BoxParamsSchema = z.object({
   cornerTransition: z.enum(['linear', 'smooth', 'step']).default('smooth'),
   rim: RimSchema.default(RimSchema.parse({})),
   lid: LidSchema.default(LidSchema.parse({})),
+  notch: NotchSchema.default(NotchSchema.parse({})),
   printer: PrinterSchema.default(PrinterSchema.parse({})),
   dividers: DividersSchema.default(DividersSchema.parse({})),
 });

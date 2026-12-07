@@ -87,6 +87,21 @@ export const DESIGN_PRESETS: DesignPreset[] = [
     },
   },
   {
+    id: 'stack-lid',
+    label: 'Stackable box with hinged lid',
+    params: {
+      width: 110,
+      depth: 75,
+      wallThickness: 2.4,
+      floorThickness: 2,
+      cornerRadius: 6,
+      walls: { front: { mode: 'flat', height: 35 }, right: { mode: 'flat', height: 35 }, back: { mode: 'flat', height: 35 }, left: { mode: 'flat', height: 35 } },
+      rim: { style: 'lip', size: 1.5, clearance: 0.2 },
+      lid: { mode: 'hinged', thickness: 2.5, clearance: 0.2, pinDiameter: 1.75, pinClearance: 0.25, knuckles: 3 },
+      notch: { mode: 'two', width: 14, depth: 5, offset: 30 },
+    },
+  },
+  {
     id: 'tray',
     label: 'Low tray',
     params: {

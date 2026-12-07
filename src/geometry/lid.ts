@@ -57,7 +57,18 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
   };
 
   try {
-    const parts: Manifold[] = [track(extrudeRing(0, null, t, h))];
+    let plate = track(extrudeRing(0, null, t, h));
+    if (L.lip) {
+      // Groove on the underside that receives the box's stacking-lip tongue (same footprint as the box's own bottom groove).
+      let groove = track(extrudeRing(d.wall / 2, d.wall, L.lip.height + 0.01, h - 0.01));
+      if (L.hinge) {
+        // The tongue is removed along the back wall of a hinged box (see `hingeTongueCutter`), so the groove stops there too.
+        const keep = track(m.Manifold.cube([fp.halfW * 4, fp.halfD * 4, h * 4], true).translate([0, tongueEndY(fp, d) + 0.4 - fp.halfD * 2, 0]));
+        groove = track(m.Manifold.intersection(groove, keep));
+      }
+      plate = track(m.Manifold.difference(plate, groove));
+    }
+    const parts: Manifold[] = [plate];
     if (L.ribH > 0) {
       const o = d.wall + L.clearance;
       let rib = track(extrudeRing(o, o + L.ribT, L.ribH + OVERLAP, h - L.ribH));
@@ -124,6 +135,20 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
   } finally {
     for (const x of owned) x.delete();
   }
+}
+
+/** Tongue and groove stop at the inner face of the back wall when the lid is hinged. */
+export function tongueEndY(fp: Footprint, d: Derived): number {
+  return fp.halfD - d.wall;
+}
+
+/** Removes the stacking-lip tongue along the back wall of a hinged box, so the lid can swing without it. Caller owns it. */
+export function hingeTongueCutter(m: ManifoldToplevel, fp: Footprint, d: Derived): Manifold | null {
+  const L = d.lid;
+  if (!L.hinge || !L.lip) return null;
+  const y0 = tongueEndY(fp, d);
+  const hgt = L.lip.height + 2;
+  return m.Manifold.cube([fp.halfW * 4, fp.halfD, hgt]).translate([-fp.halfW * 2, y0, L.rimZ]);
 }
 
 /**

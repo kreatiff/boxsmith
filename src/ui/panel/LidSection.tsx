@@ -36,7 +36,7 @@ export function LidSection() {
           </button>
         ))}
       </div>
-      {lid.mode === 'none' && <p className="hint">Add a lid that is printed as a separate part. Needs equal wall heights and a flat, rounded or chamfered rim.</p>}
+      {lid.mode === 'none' && <p className="hint">Add a lid that is printed as a separate part. Needs equal wall heights and a flat, rounded, chamfered or stacking-lip rim.</p>}
       {lid.mode !== 'none' && (
         <>
           <NumberField label="Lid thickness" value={lid.thickness} onChange={(v) => patch({ thickness: v })} min={1} max={6} step={0.1} />

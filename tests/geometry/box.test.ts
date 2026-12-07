@@ -548,7 +548,6 @@ describe('lids and hinges', () => {
   it.each([
     ['uneven walls', { walls: { front: { mode: 'flat', height: 30 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 60 }, left: { mode: 'auto' } } }],
     ['bead rim', { rim: { style: 'bead', size: 4, clearance: 0.2 } }],
-    ['stack lip rim', { rim: { style: 'lip', size: 1, clearance: 0.2 } }],
   ] as const)('lid is refused with a warning for %s', (_n, over) => {
     const r = buildBox(m, make({ ...base, ...(over as Partial<BoxParams>), lid: hinged() }));
     expect(r.lid).toBeNull();
@@ -574,12 +573,125 @@ describe('lids and hinges', () => {
         floorThickness: range(0.8, 4),
         cornerRadius: range(0, 30),
         walls: flat(range(8, 90)),
-        rim: { style: (['flat', 'rounded', 'chamfer'] as const)[Math.floor(rnd() * 3)], size: range(0.2, 1.5), clearance: 0.2 },
+        rim: { style: (['flat', 'rounded', 'chamfer', 'lip'] as const)[Math.floor(rnd() * 4)], size: range(0.2, 1.5), clearance: 0.2 },
         lid: { ...DEFAULT_PARAMS.lid, mode: rnd() < 0.5 ? 'friction' : 'hinged', thickness: range(1, 4), knuckles: [3, 4, 5, 7][Math.floor(rnd() * 4)] },
       });
       const r = buildBox(m, p, rnd() < 0.5 ? 'preview' : 'full');
       expect(r.lid, JSON.stringify(p)).not.toBeNull();
       expect(r.lid!.volume).toBeGreaterThan(0);
     }
+  });
+});
+
+describe('thumb notches', () => {
+  const base = { width: 100, depth: 70, wallThickness: 2.4, floorThickness: 2, cornerRadius: 6, bottomChamfer: 0, walls: flat(40) } as const;
+  const notch = (over: Partial<BoxParams['notch']>): BoxParams['notch'] => ({ ...DEFAULT_PARAMS.notch, ...over });
+  const segArea = (w: number, dp: number) => {
+    const R = (w * w) / (8 * dp) + dp / 2;
+    return R * R * Math.acos((R - dp) / R) - (R - dp) * Math.sqrt(2 * R * dp - dp * dp);
+  };
+  const toM = (r: ReturnType<typeof buildBox>) => m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: r.positions, triVerts: r.indices }));
+
+  it('one notch removes a circular segment from the front wall and stays watertight', () => {
+    const none = buildBox(m, make({ ...base }));
+    const one = buildBox(m, make({ ...base, notch: notch({ mode: 'one', width: 16, depth: 6 }) }));
+    expect(one.stats.genus).toBe(0);
+    const removed = none.stats.volume - one.stats.volume;
+    expect(removed).toBeCloseTo(segArea(16, 6) * 2.4, -1);
+  });
+
+  it('two notches are placed symmetrically on the front wall, leaving the middle intact', () => {
+    const r = buildBox(m, make({ ...base, notch: notch({ mode: 'two', width: 14, depth: 5, offset: 30 }) }));
+    const none = buildBox(m, make({ ...base }));
+    expect(none.stats.volume - r.stats.volume).toBeCloseTo(2 * segArea(14, 5) * 2.4, -1);
+    const box = toM(r);
+    const probe = (x: number) => m.Manifold.cube([2, 1, 2], true).translate([x, -35 + 1.2, 40 - 1.5]);
+    expect(m.Manifold.intersection(box, probe(30)).volume()).toBeLessThan(0.01); // inside the notch: empty
+    expect(m.Manifold.intersection(box, probe(-30)).volume()).toBeLessThan(0.01);
+    expect(m.Manifold.intersection(box, probe(0)).volume()).toBeGreaterThan(3); // between them: wall
+  });
+
+  it('never touches the back or side walls', () => {
+    const none = buildBox(m, make({ ...base }));
+    const r = buildBox(m, make({ ...base, notch: notch({ mode: 'two', width: 14, depth: 5, offset: 30 }) }));
+    const box = toM(r);
+    const wallProbe = m.Manifold.cube([2, 2, 4], true);
+    for (const [x, y] of [[0, 34], [49, 0], [-49, 0]]) {
+      expect(m.Manifold.intersection(box, wallProbe.translate([x, y, 38])).volume()).toBeGreaterThan(10);
+    }
+    expect(none.stats.outer.h).toBeCloseTo(r.stats.outer.h, 6);
+  });
+
+  it('is clamped to what fits and warns; refuses with a warning when there is no room', () => {
+    const wide = derive(make({ ...base, width: 80, notch: notch({ mode: 'one', width: 80, depth: 30 }) }));
+    expect(wide.notches[0].width).toBeLessThanOrEqual(80 - 12 - 2 + 1e-9);
+    expect(wide.notches[0].depth).toBeLessThanOrEqual(wide.notches[0].width / 2 + 1e-9);
+    expect(wide.warnings.some((w) => w.id === 'notch-clamped')).toBe(true);
+    const tiny = derive(make({ ...base, width: 20, cornerRadius: 9, notch: notch({ mode: 'one' }) }));
+    expect(tiny.notches).toEqual([]);
+    expect(tiny.warnings.some((w) => w.id === 'notch-small')).toBe(true);
+    const crowded = derive(make({ ...base, width: 60, notch: notch({ mode: 'two', width: 20, offset: 12 }) }));
+    expect(crowded.notches.length === 0 || crowded.notches[1].x - crowded.notches[0].x >= crowded.notches[0].width).toBe(true);
+  });
+
+  it('works on sloped boxes and with every rim style', () => {
+    for (const style of ['flat', 'rounded', 'chamfer', 'bead', 'lip'] as const) {
+      const r = buildBox(m, make({
+        ...base,
+        walls: { front: { mode: 'flat', height: 40 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 70 }, left: { mode: 'auto' } },
+        rim: { style, size: 1.2, clearance: 0.2 },
+        notch: notch({ mode: 'two', width: 14, depth: 5, offset: 25 }),
+      }));
+      expect(r.stats.genus, style).toBe(0);
+    }
+  });
+});
+
+describe('lids on stacking-lip boxes', () => {
+  const base = { width: 100, depth: 70, wallThickness: 2.4, floorThickness: 2, cornerRadius: 6, walls: flat(30), rim: { style: 'lip', size: 1.5, clearance: 0.2 } } as const;
+  const toM = (pos: Float32Array, idx: Uint32Array) => m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: pos, triVerts: idx }));
+  const closedLid = (r: ReturnType<typeof buildBox>) => toM(r.lid!.positions, r.lid!.indices).rotate([180, 0, 0]).translate([0, r.lid!.ty, r.lid!.tz]);
+
+  it('friction lid: sits on the shoulder, tongue enters the groove, sideways shift is blocked', () => {
+    const r = buildBox(m, make({ ...base, lid: { ...DEFAULT_PARAMS.lid, mode: 'friction' } }));
+    expect(r.lid).not.toBeNull();
+    expect(r.warnings.some((w) => w.id === 'lid-unsupported')).toBe(false);
+    const box = toM(r.positions, r.indices);
+    const lid = closedLid(r);
+    expect(lid.decompose().length).toBe(1);
+    expect(m.Manifold.intersection(box, lid).volume()).toBeLessThan(0.5);
+    expect(m.Manifold.intersection(box, lid.translate([0, 0, -1])).volume()).toBeGreaterThan(5);
+    expect(m.Manifold.intersection(box, lid.translate([1, 0, 0])).volume()).toBeGreaterThan(0.3);
+  });
+
+  it('thin lids are thickened to leave plate above the groove, with a warning', () => {
+    const d = derive(make({ ...base, lid: { ...DEFAULT_PARAMS.lid, mode: 'friction', thickness: 1 } }));
+    expect(d.lid.thickness).toBeGreaterThanOrEqual(1.5 + 0.8 - 1e-9);
+    expect(d.warnings.some((w) => w.id === 'lid-thick')).toBe(true);
+  });
+
+  it('hinged lid: no interference closed, and it swings open to 170° clear of the tongue', () => {
+    const r = buildBox(m, make({ ...base, lid: { ...DEFAULT_PARAMS.lid, mode: 'hinged' } }));
+    expect(r.lid!.hinge).not.toBeNull();
+    const h = r.lid!.hinge!;
+    const box = toM(r.positions, r.indices);
+    const lid = closedLid(r);
+    expect(box.decompose().length).toBe(1);
+    expect(lid.decompose().length).toBe(1);
+    expect(m.Manifold.intersection(box, lid).volume()).toBeLessThan(0.5);
+    for (const deg of [3, 6, 10, 20, 45, 90, 135, 170]) {
+      const open = lid.translate([0, -h.y, -h.z]).rotate([-deg, 0, 0]).translate([0, h.y, h.z]);
+      expect(m.Manifold.intersection(box, open).volume(), `${deg}°`).toBeLessThan(0.5);
+    }
+  });
+
+  it('lid with thumb notches still sits flush and the notch exposes its edge', () => {
+    const r = buildBox(m, make({ ...base, lid: { ...DEFAULT_PARAMS.lid, mode: 'hinged' }, notch: { mode: 'two', width: 14, depth: 5, offset: 25 } }));
+    const box = toM(r.positions, r.indices);
+    const lid = closedLid(r);
+    expect(m.Manifold.intersection(box, lid).volume()).toBeLessThan(0.5);
+    // under the lid's front edge, over a notch, there is air to put a thumb in
+    const probe = m.Manifold.cube([4, 1.5, 3], true).translate([25, -35 + 1.2, 30 - 2]);
+    expect(m.Manifold.intersection(box, probe).volume()).toBeLessThan(0.01);
   });
 });
