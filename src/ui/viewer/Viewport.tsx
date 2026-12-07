@@ -5,10 +5,17 @@ import * as THREE from 'three';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { useBoxStore } from '../../store/useBoxStore';
 import { useViewStore } from '../../store/useViewStore';
+import { findTheme, resolveTheme } from '../themes';
 
 type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+
+/** Viewport colours for the active theme. */
+function useColors() {
+  const id = useViewStore((s) => s.themeId);
+  return useMemo(() => resolveTheme(findTheme(id)), [id]);
+}
 
 /** Section-view plane shared by the box and the lid (clipping planes work in world space). */
 function useClipping() {
@@ -39,11 +46,12 @@ function useMeshGeometry(mesh: { positions: Float32Array; indices: Uint32Array }
 
 /** Crease outline of a mesh; its geometry is freed when the mesh changes (drei's <Edges> keeps its own copy alive). */
 function EdgeLines({ geometry }: { geometry: THREE.BufferGeometry }) {
+  const color = useColors().edge;
   const edges = useMemo(() => new THREE.EdgesGeometry(geometry, 35), [geometry]);
   useEffect(() => () => edges.dispose(), [edges]);
   return (
     <lineSegments geometry={edges}>
-      <lineBasicMaterial color="#2a2a28" />
+      <lineBasicMaterial color={color} />
     </lineSegments>
   );
 }
@@ -53,13 +61,14 @@ function BoxMesh() {
   const tooBig = useBoxStore((s) => s.build.result?.warnings.some((w) => w.id === 'bed-size' || w.id === 'bed-height') ?? false);
   const display = useViewStore((s) => s.display);
   const clipping = useClipping();
+  const colors = useColors();
   const geometry = useMeshGeometry(result);
 
   if (!geometry) return null;
   return (
     <mesh geometry={geometry} castShadow={!clipping.length} receiveShadow={!clipping.length}>
       <meshStandardMaterial
-        color={tooBig ? '#c9574a' : '#8b8a84'}
+        color={tooBig ? colors.error : colors.model}
         roughness={0.72}
         metalness={0.02}
         wireframe={display === 'wire'}
@@ -75,6 +84,7 @@ function LidMesh() {
   const lid = useBoxStore((s) => s.build.result?.lid ?? null);
   const { lidView, lidAngle, display } = useViewStore();
   const clipping = useClipping();
+  const colors = useColors();
   const geometry = useMeshGeometry(lid);
   if (!lid || !geometry) return null;
 
@@ -82,7 +92,7 @@ function LidMesh() {
   const mesh = (
     <mesh geometry={geometry} castShadow={!cut} receiveShadow={!cut}>
       <meshStandardMaterial
-        color="#a9a79f"
+        color={colors.lid}
         roughness={0.72}
         metalness={0.02}
         wireframe={display === 'wire'}
@@ -158,6 +168,7 @@ function ViewControls() {
 }
 
 export function Viewport() {
+  const colors = useColors();
   const controls = useRef<OrbitControlsImpl>(null);
   const h = useBoxStore((s) => s.build.result?.stats.outer.h ?? 50);
   const bedX = useBoxStore((s) => s.params.printer.bedX);
@@ -174,7 +185,7 @@ export function Viewport() {
   return (
     <div className="viewport">
       <Canvas shadows gl={{ localClippingEnabled: true }} camera={{ position: [170, -230, 170], fov: 35, near: 1, far: 5000 }} dpr={[1, 2]}>
-        <color attach="background" args={['#ecebe7']} />
+        <color attach="background" args={[colors.mat]} />
         <hemisphereLight args={['#ffffff', '#b9b6ad', 1.1]} />
         <directionalLight position={[120, -160, 260]} intensity={1.6} castShadow shadow-mapSize={[2048, 2048]}>
           <orthographicCamera attach="shadow-camera" args={[-200, 200, 200, -200, 1, 800]} />
@@ -191,16 +202,16 @@ export function Viewport() {
           args={[bedX, bedY]}
           cellSize={10}
           cellThickness={0.6}
-          cellColor="#c9c6bd"
+          cellColor={colors.gridCell}
           sectionSize={50}
           sectionThickness={1}
-          sectionColor="#a9a59a"
+          sectionColor={colors.gridSection}
           fadeDistance={900}
           infiniteGrid={false}
         />
         <mesh position={[0, 0, -0.05]} receiveShadow>
           <planeGeometry args={[bedX, bedY]} />
-          <shadowMaterial opacity={0.12} />
+          <shadowMaterial opacity={colors.shadow} />
         </mesh>
 
         <OrbitControls ref={controls} makeDefault target={[0, 0, 25]} />

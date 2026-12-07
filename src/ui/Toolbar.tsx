@@ -6,6 +6,8 @@ import { shareUrl } from '../model/urlState';
 import { encodeStl } from '../export/stl';
 import { centreOnBed, encodeThreeMfObjects } from '../export/threemf';
 import { geometryWorker } from '../worker/client';
+import { useViewStore } from '../store/useViewStore';
+import { THEMES } from './themes';
 import { downloadBlob, exportFilename } from '../export/download';
 import type { BuildResult } from '../geometry/assemble';
 
@@ -17,6 +19,8 @@ export function Toolbar() {
   const redo = useBoxStore((s) => s.redo);
   const canUndo = useBoxStore((s) => s.history.past.length > 0);
   const canRedo = useBoxStore((s) => s.history.future.length > 0);
+  const themeId = useViewStore((s) => s.themeId);
+  const setView = useViewStore((s) => s.set);
   const fileRef = useRef<HTMLInputElement>(null);
   const [toast, setToast] = useState<string | null>(null);
   const say = (m: string) => {
@@ -72,7 +76,11 @@ export function Toolbar() {
   return (
     <header className="toolbar">
       <div className="brand">
-        <span className="logo" aria-hidden>▢</span> Boxsmith
+        <svg className="logo" viewBox="0 0 24 24" aria-hidden>
+          <path d="M3 8.5 12 4l9 4.5v9L12 22l-9-4.5z" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+          <path d="M3 8.5 12 13l9-4.5M12 13v9" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
+        </svg>
+        Boxsmith
       </div>
       <div className="toolbar-actions">
         <select
@@ -86,6 +94,11 @@ export function Toolbar() {
           <option value="" disabled>Presets…</option>
           {DESIGN_PRESETS.map((pr) => (
             <option key={pr.id} value={pr.id}>{pr.label}</option>
+          ))}
+        </select>
+        <select aria-label="Colour theme" className="theme-select" value={themeId} onChange={(e) => setView({ themeId: e.target.value })}>
+          {THEMES.map((t) => (
+            <option key={t.id} value={t.id}>{t.label}</option>
           ))}
         </select>
         <button className="ghost" onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>

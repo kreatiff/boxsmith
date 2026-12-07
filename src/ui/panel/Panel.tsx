@@ -7,10 +7,36 @@ import { DividersSection } from './DividersSection';
 import { RimSection } from './RimSection';
 import { LidSection } from './LidSection';
 
-function Section({ title, children, open = true }: { title: string; children: ReactNode; open?: boolean }) {
+const ICONS = {
+  dimensions: 'M4 6v12M20 6v12M4 12h16M7.5 8.5 4 12l3.5 3.5M16.5 8.5 20 12l-3.5 3.5',
+  heights: 'M3 20h5v-6h5V9h4V4h4',
+  dividers: 'M4 4h16v16H4zM12 4v16M4 12h16',
+  lid: 'M3 8h18v3.5H3zM5 11.5V20h14v-8.5M10 15h4',
+  rim: 'M4 7c0-2.2 16-2.2 16 0v10c0 2.2-16 2.2-16 0zM4 7c0 2.2 16 2.2 16 0',
+  corners: 'M4 20v-7a9 9 0 0 1 9-9h7',
+} as const;
+type IconName = keyof typeof ICONS;
+/** Which theme hue (--tone-N, see ui/themes.ts) each section's icon uses. */
+const TONES: Record<IconName, string> = {
+  dimensions: 'var(--tone-0)',
+  heights: 'var(--tone-1)',
+  dividers: 'var(--tone-2)',
+  lid: 'var(--tone-3)',
+  rim: 'var(--tone-4)',
+  corners: 'var(--tone-5)',
+};
+
+function Section({ title, icon, children, open = true }: { title: string; icon: IconName; children: ReactNode; open?: boolean }) {
   return (
     <details className="section" open={open}>
-      <summary>{title}</summary>
+      <summary>
+        <span className="section-icon" aria-hidden style={{ ['--tone' as string]: TONES[icon] }}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d={ICONS[icon]} />
+          </svg>
+        </span>
+        <span className="section-title">{title}</span>
+      </summary>
       <div className="section-body">{children}</div>
     </details>
   );
@@ -27,7 +53,7 @@ export function Panel() {
 
   return (
     <aside className="panel">
-      <Section title="Dimensions">
+      <Section title="Dimensions" icon="dimensions">
         <div className="segmented" role="radiogroup" aria-label="Dimensions measure">
           {(['outer', 'inner'] as const).map((m) => (
             <button key={m} role="radio" aria-checked={p.dimensionMode === m} className={p.dimensionMode === m ? 'on' : ''} onClick={() => set('dimensionMode', m)}>
@@ -48,23 +74,23 @@ export function Panel() {
         />
       </Section>
 
-      <Section title="Wall heights">
+      <Section title="Wall heights" icon="heights">
         <WallHeightsSection />
       </Section>
 
-      <Section title="Dividers">
+      <Section title="Dividers" icon="dividers">
         <DividersSection />
       </Section>
 
-      <Section title="Lid">
+      <Section title="Lid" icon="lid">
         <LidSection />
       </Section>
 
-      <Section title="Rim & printer">
+      <Section title="Rim & printer" icon="rim">
         <RimSection />
       </Section>
 
-      <Section title="Walls & corners">
+      <Section title="Walls & corners" icon="corners">
         <NumberField label="Wall thickness" value={p.wallThickness} onChange={(v) => set('wallThickness', v)} min={0.4} max={10} step={0.05} hint="Tip: use a multiple of your nozzle width, e.g. 1.6 = 4 × 0.4." />
         <NumberField label="Floor thickness" value={p.floorThickness} onChange={(v) => set('floorThickness', v)} min={0.4} max={10} step={0.05} />
         <NumberField label="Corner radius" value={p.cornerRadius} onChange={(v) => set('cornerRadius', v)} min={0} max={100} step={0.5} />
