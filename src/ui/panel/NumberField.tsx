@@ -57,6 +57,8 @@ export function NumberField({ label, value, onChange, min, max, step = 0.1, unit
         value={Math.min(max, Math.max(min, value))}
         onPointerDown={() => setInteracting(true)}
         onPointerUp={() => setInteracting(false)}
+        onPointerCancel={() => setInteracting(false)}
+        onBlur={() => setInteracting(false)}
         onKeyUp={() => setInteracting(false)}
         onChange={(e) => onChange(Number(e.target.value))}
       />

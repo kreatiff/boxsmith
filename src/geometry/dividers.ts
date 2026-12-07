@@ -1,7 +1,7 @@
 import type { Manifold, ManifoldToplevel } from 'manifold-3d/manifold.js';
 import type { Derived } from '../model/derive';
 import { heightAt } from './heights';
-import { ringPoints, type Footprint } from './path';
+import { MIN_RADIUS, ringPoints, type Footprint } from './path';
 
 /** How far dividers reach into the walls so the union fuses (never butt faces together). */
 const WALL_OVERLAP = 0.2;
@@ -87,17 +87,24 @@ export function buildDividers(m: ManifoldToplevel, fp: Footprint, d: Derived): M
       }
     };
 
+    // The divider meets the INNER wall face, so read the wall height where the inner outline is.
+    const inFp: Footprint = {
+      ...fp,
+      halfW: fp.halfW - d.wall,
+      halfD: fp.halfD - d.wall,
+      radius: Math.max(MIN_RADIUS, fp.radius - d.wall),
+    };
     const parts: Manifold[] = [];
     for (const x of dv.xs) {
-      const hA = heightAt(pAtX(x, fp, false), d);
-      const hB = heightAt(pAtX(x, fp, true), d);
+      const hA = heightAt(pAtX(x, inFp, false), d);
+      const hB = heightAt(pAtX(x, inFp, true), d);
       // rotateX(90): (s, z, t) → (s, -t, z); rotateZ(90): → (t, s, z). Thickness ends up along +X.
       const s = track(slab(fp.halfD, d.innerD / 2, hA, hB).rotate([90, 0, 90]));
       parts.push(track(s.translate([x - t / 2, 0, 0])));
     }
     for (const y of dv.ys) {
-      const hA = heightAt(pAtY(y, fp, true), d);
-      const hB = heightAt(pAtY(y, fp, false), d);
+      const hA = heightAt(pAtY(y, inFp, true), d);
+      const hB = heightAt(pAtY(y, inFp, false), d);
       const s = track(slab(fp.halfW, d.innerW / 2, hA, hB).rotate([90, 0, 0])); // thickness ends up along -Y
       parts.push(track(s.translate([0, y + t / 2, 0])));
     }

@@ -24,6 +24,9 @@ export type Footprint = {
 
 const EPS = 1e-7;
 
+/** Smallest corner radius used for any ring, mm. Sharp corners become a 0.05 mm arc. */
+export const MIN_RADIUS = 0.05;
+
 /** Pick an arc segment count for a corner radius at a target max chord length. */
 export function arcSegmentsFor(radius: number, maxSegLen: number): number {
   if (radius <= 0) return 1;
@@ -34,8 +37,9 @@ export function arcSegmentsFor(radius: number, maxSegLen: number): number {
 export function ringPoints(fp: Footprint, inset: number): RingPoint[] {
   const hw = fp.halfW - inset;
   const hd = fp.halfD - inset;
-  const r = Math.max(0, fp.radius - inset);
-  const collapsed = r <= EPS;
+  // Never fully collapse a corner: a tiny arc keeps points at p = 2k+1 and 2k+2, so each wall
+  // still samples its own end heights even when the corner is (nearly) sharp.
+  const r = Math.max(MIN_RADIUS, fp.radius - inset);
   const cx = hw - r;
   const cy = hd - r;
 
@@ -54,22 +58,16 @@ export function ringPoints(fp: Footprint, inset: number): RingPoint[] {
     { x: -hw, y: cy },
   ];
 
+  // Tiny arcs get few segments so edges never shrink to nothing.
+  const n = Math.max(2, Math.min(fp.arcSegments, Math.ceil((r * Math.PI) / 2 / 0.05)));
   const pts: RingPoint[] = [];
   for (let k = 0; k < 4; k++) {
-    // A collapsed previous corner is the same point as this wall's start, and it is emitted below at p = 2k-0.5.
-    const prevCollapsed = collapsed;
-    if (!prevCollapsed) pts.push({ p: 2 * k, ...lineStarts[k] });
-
+    pts.push({ p: 2 * k, ...lineStarts[k] });
     const c = corners[k];
-    if (collapsed) {
-      pts.push({ p: 2 * k + 1.5, x: c.x, y: c.y });
-    } else {
-      const n = fp.arcSegments;
-      for (let i = 0; i < n; i++) {
-        const u = i / n;
-        const a = c.a0 + u * (Math.PI / 2);
-        pts.push({ p: 2 * k + 1 + u, x: c.x + r * Math.cos(a), y: c.y + r * Math.sin(a) });
-      }
+    for (let i = 0; i < n; i++) {
+      const u = i / n;
+      const a = c.a0 + u * (Math.PI / 2);
+      pts.push({ p: 2 * k + 1 + u, x: c.x + r * Math.cos(a), y: c.y + r * Math.sin(a) });
     }
   }
   return dedupe(pts);

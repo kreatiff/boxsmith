@@ -15,6 +15,8 @@ export type BuildStats = {
   inner: { w: number; d: number };
   /** mm³ */
   volume: number;
+  /** mm³ of the separate lid part (0 without a lid). */
+  lidVolume: number;
   triangles: number;
   genus: number;
 };
@@ -24,6 +26,7 @@ export type LidResult = {
   positions: Float32Array;
   indices: Uint32Array;
   /** Map a print-layout point back to the closed pose: (x, −(y − ty)…) — see `layoutLid`. */
+  tx: number;
   ty: number;
   tz: number;
   /** Hinge axis in the closed pose, or null. */
@@ -83,15 +86,36 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
     const mesh = box.getMesh();
     const bb = box.boundingBox();
 
+    const warnings = [...d.warnings];
+    const bed = { x: params.printer.bedX, y: params.printer.bedY };
+    const fits = (w: number, h: number) => (w <= bed.x && h <= bed.y) || (w <= bed.y && h <= bed.x);
+    const has = (id: string) => warnings.some((x) => x.id === id);
+    // The real mesh can be bigger than the nominal footprint (hinge knuckles, latch tabs, bead overhang).
+    const bw = bb.max[0] - bb.min[0];
+    const bd = bb.max[1] - bb.min[1];
+    if (!has('bed-size') && !fits(bw, bd)) {
+      warnings.push({ id: 'bed-size', message: `Footprint ${bw.toFixed(0)} × ${bd.toFixed(0)} mm (with hinge, latches and rim) is larger than the ${bed.x} × ${bed.y} mm bed.` });
+    }
+    if (!has('bed-height') && bb.max[2] > params.printer.bedZ) {
+      warnings.push({ id: 'bed-height', message: `Tallest point is above the ${params.printer.bedZ} mm printer height.` });
+    }
+
     let lid: LidResult | null = null;
     if (lidParts) {
-      const placed = layoutLid(lidParts.lid, d, bb.max[1]);
+      const placed = layoutLid(lidParts.lid, d, bb, bed);
       track(placed.solid);
       const lm = placed.solid.getMesh();
       if (placed.solid.status() !== 'NoError') throw new Error(`Lid geometry error: ${placed.solid.status()}`);
+      const lb = placed.solid.boundingBox();
+      const cw = Math.max(bb.max[0], lb.max[0]) - Math.min(bb.min[0], lb.min[0]);
+      const cd = Math.max(bb.max[1], lb.max[1]) - Math.min(bb.min[1], lb.min[1]);
+      if (fits(bw, bd) && !fits(cw, cd)) {
+        warnings.push({ id: 'lid-bed', message: `Box and lid together take ${cw.toFixed(0)} × ${cd.toFixed(0)} mm in the print layout — more than the bed. Print them one at a time (export the STLs separately).` });
+      }
       lid = {
         positions: lm.vertProperties.slice(),
         indices: lm.triVerts.slice(),
+        tx: placed.tx,
         ty: placed.ty,
         tz: placed.tz,
         hinge: lidParts.hinge ? { y: lidParts.hinge.y, z: lidParts.hinge.z } : null,
@@ -107,10 +131,11 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
         outer: { w: bb.max[0] - bb.min[0], d: bb.max[1] - bb.min[1], h: bb.max[2] - bb.min[2] },
         inner: { w: d.innerW, d: d.innerD },
         volume: box.volume(),
+        lidVolume: lid ? lid.volume : 0,
         triangles: mesh.triVerts.length / 3,
         genus: box.genus(),
       },
-      warnings: d.warnings,
+      warnings,
     };
   } finally {
     for (const x of owned) x.delete();

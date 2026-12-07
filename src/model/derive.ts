@@ -327,7 +327,8 @@ export function derive(p: BoxParams): Derived {
   const minHeight = Math.min(...heights);
 
   let chamfer = p.bottomChamfer;
-  const maxChamfer = Math.max(0, Math.min(wall - 0.2, minHeight / 2));
+  // A stacking lip has a groove under the inner half of the wall; the chamfer must stay clear of it.
+  const maxChamfer = Math.max(0, Math.min(wall - 0.2, minHeight / 2, p.rim.style === 'lip' ? wall / 2 - 0.2 : Infinity));
   if (chamfer > maxChamfer) {
     chamfer = maxChamfer;
     if (p.bottomChamfer > 0) warn('chamfer-clamped', `Bottom chamfer clamped to ${chamfer.toFixed(2)} mm.`);

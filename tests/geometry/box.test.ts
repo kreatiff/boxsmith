@@ -2,11 +2,13 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { ManifoldToplevel } from 'manifold-3d/manifold.js';
 import { buildBox } from '../../src/geometry/assemble';
 import { getManifold } from '../../src/geometry/manifold';
-import { DEFAULT_PARAMS, type BoxParams } from '../../src/model/schema';
+import { DEFAULT_PARAMS, parseParams, type BoxParams } from '../../src/model/schema';
+import { centreOnBed } from '../../src/export/threemf';
+import { MIN_RADIUS } from '../../src/geometry/path';
 import { derive, type Derived } from '../../src/model/derive';
 import { heightAt } from '../../src/geometry/heights';
 import { pAtX, pAtY } from '../../src/geometry/dividers';
-import { heightPresets } from '../../src/model/presets';
+import { DESIGN_PRESETS, heightPresets } from '../../src/model/presets';
 import { encodeStl } from '../../src/export/stl';
 
 let m: ManifoldToplevel;
@@ -769,6 +771,149 @@ describe('lids on stacking-lip boxes', () => {
     for (const deg of [3, 6, 10, 20, 45, 90, 135, 170]) {
       const open = lid.translate([0, -h.y, -h.z]).rotate([-deg, 0, 0]).translate([0, h.y, h.z]);
       expect(m.Manifold.intersection(box, open).volume(), `${deg}°`).toBeLessThan(0.5);
+    }
+  });
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// Regression tests from the code review
+// ---------------------------------------------------------------------------------------------
+describe('review fixes', () => {
+  const toM = (pos: Float32Array, idx: Uint32Array) => m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: pos, triVerts: idx }));
+  const closedLid = (r: ReturnType<typeof buildBox>) => toM(r.lid!.positions, r.lid!.indices).rotate([180, 0, 0]).translate([-r.lid!.tx, r.lid!.ty, r.lid!.tz]);
+  /** Highest point of the solid inside a thin vertical column at (x, y). */
+  const topAt = (solid: ReturnType<typeof toM>, x: number, y: number) => {
+    const col = m.Manifold.cube([0.05, 0.05, 1000]).translate([x - 0.025, y - 0.025, -1]);
+    const hit = m.Manifold.intersection(solid, col);
+    return hit.isEmpty() ? NaN : hit.boundingBox().max[2];
+  };
+  const lidBase = { width: 100, depth: 70, wallThickness: 2.4, floorThickness: 2, cornerRadius: 6, walls: flat(40) } as const;
+  const fl = (height: number) => ({ mode: 'flat' as const, height });
+
+  it('lids clear follow-height dividers (rib is slotted)', () => {
+    for (const mode of ['friction', 'hinged'] as const) {
+      const p = make({
+        ...lidBase,
+        lid: { ...DEFAULT_PARAMS.lid, mode },
+        dividers: { ...DEFAULT_PARAMS.dividers, x: { mode: 'count', count: 2 }, y: { mode: 'count', count: 1 } },
+      });
+      const r = buildBox(m, p);
+      const lid = closedLid(r);
+      expect(lid.decompose().length, mode).toBe(1);
+      expect(m.Manifold.intersection(toM(r.positions, r.indices), lid).volume(), mode).toBeLessThan(0.5);
+    }
+  });
+
+  it('keeps each wall at its own height with sharp or tiny corners', () => {
+    for (const r of [0, 1, 1.5]) {
+      const p = make({ width: 100, depth: 60, wallThickness: 2, cornerRadius: r, bottomChamfer: 0, rim: { style: 'flat', size: 1, clearance: 0.2 }, walls: { front: fl(30), right: fl(60), back: fl(60), left: fl(60) } });
+      const res = buildBox(m, p);
+      expect(res.stats.genus, `r=${r}`).toBe(0);
+      const box = toM(res.positions, res.indices);
+      expect(topAt(box, 0, -29.7), `front outer r=${r}`).toBeCloseTo(30, 1);
+      expect(topAt(box, 0, -28.3), `front inner r=${r}`).toBeCloseTo(30, 1);
+      expect(topAt(box, 49, 0), `right r=${r}`).toBeCloseTo(60, 1);
+      expect(MIN_RADIUS).toBeGreaterThan(0);
+    }
+  });
+
+  it('a big bottom chamfer cannot cut into the stacking-lip groove', () => {
+    const p = make({ ...lidBase, bottomChamfer: 1.5, rim: { style: 'lip', size: 1.5, clearance: 0.2 } });
+    const d = derive(p);
+    expect(d.chamfer).toBeLessThan(d.wall / 2);
+    const r = buildBox(m, p);
+    const box = toM(r.positions, r.indices);
+    expect(m.Manifold.intersection(box, box.translate([0, 0, 40])).volume()).toBeGreaterThanOrEqual(-1e-6);
+    expect(m.Manifold.intersection(box, box.translate([0, 0, 40])).volume()).toBeLessThan(0.01);
+  });
+
+  it('divider height at a rounded corner is read on the inner wall face', () => {
+    const p = make({
+      width: 100, depth: 60, wallThickness: 4, cornerRadius: 20, bottomChamfer: 0, cornerTransition: 'linear',
+      walls: { front: fl(20), right: fl(60), back: fl(60), left: fl(60) },
+      dividers: { ...DEFAULT_PARAMS.dividers, x: { mode: 'positions', positions: [90] } },
+    });
+    const d = derive(p);
+    const x = d.dividers.xs[0];
+    const cx = 50 - 20, rin = 16;
+    const pInner = 1 + (Math.PI / 2 - Math.acos(Math.min(1, (x - cx) / rin))) / (Math.PI / 2);
+    const front = heightAt(pInner, d);
+    const r = buildBox(m, p);
+    const top = topAt(toM(r.positions, r.indices), x, 0);
+    expect(top).toBeCloseTo((front + 60) / 2, 0);
+  });
+
+  it('hinge knuckles on the box have a 45° underside instead of a flat shelf', () => {
+    const p = make({ ...lidBase, lid: { ...DEFAULT_PARAMS.lid, mode: 'hinged' } });
+    const r = buildBox(m, p);
+    const box = toM(r.positions, r.indices);
+    const wall = 35; // outer back face (depth 70 / 2)
+    // The middle knuckle belongs to the box (segments alternate lid, box, lid). Find where its underside sits at three distances from the wall.
+    const bottoms = [0.8, 1.8, 2.8].map((o) => {
+      const col = m.Manifold.cube([0.05, 0.05, 1000]).translate([-0.025, wall + o - 0.025, -1]);
+      return m.Manifold.intersection(box, col).boundingBox().min[2];
+    });
+    // A 45° underside rises by about 1 mm per mm outward; a flat shelf would not rise at all.
+    expect(bottoms[1] - bottoms[0]).toBeGreaterThan(0.85);
+    expect(bottoms[1] - bottoms[0]).toBeLessThan(1.15);
+    expect(bottoms[2] - bottoms[1]).toBeGreaterThan(0.85);
+    expect(bottoms[2] - bottoms[1]).toBeLessThan(1.15);
+  });
+
+  it('puts the lid beside the box when behind it would not fit the bed, and warns when nothing fits', () => {
+    const lid = { ...DEFAULT_PARAMS.lid, mode: 'friction' as const };
+    const mid = buildBox(m, make({ width: 150, depth: 100, walls: flat(40), lid })); // 100+10+100 > 256, 150+10+150 > 256 too
+    expect(mid.lid!.tx).toBe(0);
+    expect(mid.warnings.some((w) => w.id === 'lid-bed')).toBe(false); // 150 wide, 210 deep fits behind
+    const wide = buildBox(m, make({ width: 200, depth: 130, walls: flat(40), lid }));
+    expect(wide.lid!.tx).toBe(0);
+    expect(wide.warnings.some((w) => w.id === 'lid-bed')).toBe(true);
+    const side = buildBox(m, make({ width: 100, depth: 150, walls: flat(40), lid, printer: { ...DEFAULT_PARAMS.printer, bedX: 300, bedY: 160 } }));
+    expect(side.lid!.tx).toBeGreaterThan(0);
+    expect(side.warnings.some((w) => w.id === 'lid-bed')).toBe(false);
+    // mapping back to the closed pose still lands on the rim
+    const closed = closedLid(side);
+    expect(m.Manifold.intersection(toM(side.positions, side.indices), closed).volume()).toBeLessThan(0.5);
+  });
+
+  it('3MF placement centres the box and lid together on the bed', () => {
+    const a = { positions: new Float32Array([0, 0, 0, 10, 20, 5]) };
+    const b = { positions: new Float32Array([0, 30, 0, 10, 50, 5]) };
+    const c = centreOnBed([a, b], { x: 200, y: 200 });
+    expect(c.x).toBeCloseTo(95, 5);
+    expect(c.y).toBeCloseTo(75, 5);
+  });
+
+  it('reports a box that is bigger than the bed once hinge and latches are counted', () => {
+    const p = make({ width: 100, depth: 70, walls: flat(40), lid: { ...DEFAULT_PARAMS.lid, mode: 'hinged' }, printer: { ...DEFAULT_PARAMS.printer, bedX: 100, bedY: 74 } });
+    expect(derive(p).warnings.some((w) => w.id === 'bed-size')).toBe(false);
+    expect(buildBox(m, p).warnings.some((w) => w.id === 'bed-size')).toBe(true);
+  });
+
+  it('stats include the lid volume', () => {
+    const r = buildBox(m, make({ ...lidBase, lid: { ...DEFAULT_PARAMS.lid, mode: 'friction' } }));
+    expect(r.stats.lidVolume).toBeCloseTo(r.lid!.volume, 3);
+    expect(r.stats.lidVolume).toBeGreaterThan(1000);
+    expect(buildBox(m, make({ ...lidBase })).stats.lidVolume).toBe(0);
+  });
+
+  it('parseParams drops only the bad fields', () => {
+    const p = parseParams({ width: 77, depth: 'wide', wallThickness: 99999, walls: { front: { mode: 'flat', height: 33 }, right: { mode: 'nope' } }, rim: { style: 'rounded', size: 1.5 } });
+    expect(p.width).toBe(77);
+    expect(p.depth).toBe(DEFAULT_PARAMS.depth);
+    expect(p.wallThickness).toBe(DEFAULT_PARAMS.wallThickness);
+    expect(p.rim.style).toBe('rounded');
+    expect(p.rim.size).toBe(1.5);
+    expect(parseParams(null)).toEqual(DEFAULT_PARAMS);
+    expect(parseParams([1, 2])).toEqual(DEFAULT_PARAMS);
+    expect(parseParams({ dividers: { x: { mode: 'positions', positions: [10, 'x', 30] } }, width: 80 }).width).toBe(80);
+  });
+
+  it('every design preset is free of warnings that are not about the design itself', () => {
+    for (const pr of DESIGN_PRESETS) {
+      const ids = derive({ ...DEFAULT_PARAMS, ...pr.params } as BoxParams).warnings.map((w) => w.id).filter((id) => id !== 'hinge-pin');
+      expect(ids, pr.id).toEqual([]);
     }
   });
 });

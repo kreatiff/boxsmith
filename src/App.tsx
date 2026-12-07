@@ -15,7 +15,7 @@ function StatusBar() {
         <>
           <span><b>Outside</b> {f(s.outer.w)} × {f(s.outer.d)} × {f(s.outer.h)} mm</span>
           <span><b>Inside</b> {f(s.inner.w)} × {f(s.inner.d)} mm</span>
-          <span title="Solid-model volume. Actual filament use depends on slicer settings."><b>Material</b> {(s.volume / 1000).toFixed(1)} cm³ ≈ {((s.volume / 1000) * 1.24).toFixed(0)} g PLA</span>
+          <span title="Solid-model volume of the box and lid. Actual filament use depends on slicer settings."><b>Material</b> {((s.volume + s.lidVolume) / 1000).toFixed(1)} cm³ ≈ {(((s.volume + s.lidVolume) / 1000) * 1.24).toFixed(0)} g PLA{s.lidVolume > 0 && ` (lid ${(s.lidVolume / 1000).toFixed(1)} cm³)`}</span>
           <span className="muted">{s.triangles.toLocaleString()} triangles</span>
         </>
       ) : (

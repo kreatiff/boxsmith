@@ -132,6 +132,13 @@ useBoxStore.subscribe((s, prev) => {
 });
 scheduleBuild();
 
+// Once the design changes (or the share link has been loaded) the `#p=` hash is stale; drop it so a reload keeps the autosave.
+useBoxStore.subscribe((s, prev) => {
+  if (s.params !== prev.params && typeof location !== 'undefined' && /[#&]p=/.test(location.hash)) {
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+});
+
 // A share link in the URL wins over the autosaved design.
 {
   const shared = typeof location !== 'undefined' ? paramsFromHash(location.hash) : null;

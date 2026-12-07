@@ -4,8 +4,10 @@ import { DEFAULT_PARAMS, parseParams } from '../model/schema';
 import { DESIGN_PRESETS } from '../model/presets';
 import { shareUrl } from '../model/urlState';
 import { encodeStl } from '../export/stl';
-import { encodeThreeMfObjects } from '../export/threemf';
+import { centreOnBed, encodeThreeMfObjects } from '../export/threemf';
+import { geometryWorker } from '../worker/client';
 import { downloadBlob, exportFilename } from '../export/download';
+import type { BuildResult } from '../geometry/assemble';
 
 export function Toolbar() {
   const result = useBoxStore((s) => s.build.result);
@@ -22,17 +24,28 @@ export function Toolbar() {
     setTimeout(() => setToast(null), 2500);
   };
 
-  const exportStl = () => result && downloadBlob(encodeStl(result.positions, result.indices), exportFilename(params, 'stl'), 'model/stl');
-  const exportLidStl = () => result?.lid && downloadBlob(encodeStl(result.lid.positions, result.lid.indices), exportFilename(params, 'lid.stl'), 'model/stl');
-  const export3mf = () => {
-    if (!result) return;
-    const place = { x: params.printer.bedX / 2, y: params.printer.bedY / 2 };
-    const title = exportFilename(params, '').slice(0, -1);
-    const objects = [{ name: title, positions: result.positions, indices: result.indices }];
-    if (result.lid) objects.push({ name: `${title} lid`, positions: result.lid.positions, indices: result.lid.indices });
-    const data = encodeThreeMfObjects(objects, { title, place });
-    downloadBlob(data as BlobPart, exportFilename(params, '3mf'), 'model/3mf');
+  const [busy, setBusy] = useState(false);
+  /** Exports always rebuild at full quality from the current parameters, never from a preview or stale result. */
+  const withFresh = async (fn: (r: BuildResult) => void) => {
+    setBusy(true);
+    try {
+      fn(await geometryWorker().build(params, 'full'));
+    } catch (e) {
+      say(`Export failed: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
   };
+  const exportStl = () => withFresh((r) => downloadBlob(encodeStl(r.positions, r.indices), exportFilename(params, 'stl'), 'model/stl'));
+  const exportLidStl = () => withFresh((r) => r.lid && downloadBlob(encodeStl(r.lid.positions, r.lid.indices), exportFilename(params, 'lid.stl'), 'model/stl'));
+  const export3mf = () =>
+    withFresh((r) => {
+      const title = exportFilename(params, '').slice(0, -1);
+      const objects = [{ name: title, positions: r.positions, indices: r.indices }];
+      if (r.lid) objects.push({ name: `${title} lid`, positions: r.lid.positions, indices: r.lid.indices });
+      const place = centreOnBed(objects, { x: params.printer.bedX, y: params.printer.bedY });
+      downloadBlob(encodeThreeMfObjects(objects, { title, place }) as BlobPart, exportFilename(params, '3mf'), 'model/3mf');
+    });
   const saveJson = () => downloadBlob(JSON.stringify(params, null, 2), exportFilename(params, 'box.json'), 'application/json');
   const share = async () => {
     const url = shareUrl(params);
@@ -48,6 +61,7 @@ export function Toolbar() {
     if (!f) return;
     try {
       const raw = JSON.parse(await f.text());
+      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('not a design');
       load(parseParams(raw));
       say(`Loaded ${f.name}`);
     } catch {
@@ -66,7 +80,7 @@ export function Toolbar() {
           value=""
           onChange={(e) => {
             const pr = DESIGN_PRESETS.find((x) => x.id === e.target.value);
-            if (pr) load(parseParams({ ...DEFAULT_PARAMS, ...pr.params }));
+            if (pr) load(parseParams({ ...DEFAULT_PARAMS, ...pr.params, printer: params.printer }));
           }}
         >
           <option value="" disabled>Presets…</option>
@@ -80,10 +94,10 @@ export function Toolbar() {
         <button className="ghost" onClick={saveJson}>Save</button>
         <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => { void openJson(e.target.files?.[0]); e.target.value = ''; }} />
         <button className="ghost" onClick={share}>Share</button>
-        <button className="ghost" onClick={() => load(DEFAULT_PARAMS)}>Reset</button>
-        <button className="ghost" onClick={exportStl} disabled={!result}>{result?.lid ? 'Box STL' : 'STL'}</button>
-        {result?.lid && <button className="ghost" onClick={exportLidStl}>Lid STL</button>}
-        <button className="primary" onClick={export3mf} disabled={!result}>Export 3MF</button>
+        <button className="ghost" onClick={() => load({ ...DEFAULT_PARAMS, printer: params.printer })}>Reset</button>
+        <button className="ghost" onClick={exportStl} disabled={!result || busy}>{result?.lid ? 'Box STL' : 'STL'}</button>
+        {result?.lid && <button className="ghost" onClick={exportLidStl} disabled={busy}>Lid STL</button>}
+        <button className="primary" onClick={export3mf} disabled={!result || busy}>Export 3MF</button>
       </div>
       {toast && <div className="toast" role="status">{toast}</div>}
     </header>

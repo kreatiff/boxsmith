@@ -129,9 +129,40 @@ export type BoxParams = z.infer<typeof BoxParamsSchema>;
 
 export const DEFAULT_PARAMS: BoxParams = BoxParamsSchema.parse({});
 
-/** Parse untrusted input (URL, JSON file); falls back to defaults field-by-field where possible. */
+/** Remove the value at `path` (or the nearest missing-required ancestor). Returns false when nothing can be removed. */
+function dropPath(root: unknown, path: PropertyKey[]): boolean {
+  let cur = root as Record<PropertyKey, unknown> | unknown[] | null;
+  for (let i = 0; i < path.length - 1; i++) {
+    cur = (cur as Record<PropertyKey, unknown>)?.[path[i]] as typeof cur;
+    if (cur === null || typeof cur !== 'object') return false;
+  }
+  const key = path[path.length - 1];
+  if (Array.isArray(cur)) {
+    if (typeof key === 'number' && key < cur.length) {
+      cur.splice(key, 1);
+      return true;
+    }
+    return false;
+  }
+  if (cur && key in cur) {
+    delete (cur as Record<PropertyKey, unknown>)[key];
+    return true;
+  }
+  return path.length > 1 ? dropPath(root, path.slice(0, -1)) : false;
+}
+
+/**
+ * Parse untrusted input (URL, JSON file). A bad field is dropped and falls back to its default,
+ * so one wrong value never wipes the rest of the design. Non-objects give the defaults.
+ */
 export function parseParams(input: unknown): BoxParams {
-  const res = BoxParamsSchema.safeParse(input);
-  if (res.success) return res.data;
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return DEFAULT_PARAMS;
+  const work = structuredClone(input);
+  for (let i = 0; i < 80; i++) {
+    const res = BoxParamsSchema.safeParse(work);
+    if (res.success) return res.data;
+    const path = res.error.issues[0]?.path ?? [];
+    if (!path.length || !dropPath(work, path)) return DEFAULT_PARAMS;
+  }
   return DEFAULT_PARAMS;
 }

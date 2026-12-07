@@ -68,6 +68,8 @@ function DividerMap() {
   const setInteracting = useBoxStore((s) => s.setInteracting);
   const d = useMemo(() => derive(params), [params]);
   const svgRef = useRef<SVGSVGElement>(null);
+  /** Divider positions when the drag began; a dragged divider stops short of its neighbours instead of merging into them. */
+  const dragBase = useRef<number[]>([]);
 
   const scale = (W - 2 * PAD) / d.innerW;
   const H = Math.round(d.innerD * scale + 2 * PAD);
@@ -92,18 +94,27 @@ function DividerMap() {
     return { x: (px - PAD) / scale, y: (H - PAD - py) / scale }; // mm from inner left / front
   };
 
+  /** Move divider `index` to `pos`, keeping a printable gap to the dividers either side (and never reordering). */
+  const moveTo = (axis: Axis, base: number[], index: number, pos: number) => {
+    const gap = d.dividers.thickness + 0.4;
+    const lo = index > 0 ? Math.ceil(base[index - 1] + gap) : -Infinity;
+    const hi = index < base.length - 1 ? Math.floor(base[index + 1] - gap) : Infinity;
+    if (lo > hi) return;
+    const next = [...base];
+    next[index] = Math.min(hi, Math.max(lo, pos));
+    commit(axis, next);
+  };
+
   const drag = (axis: Axis, index: number) => ({
     onPointerDown: (ev: React.PointerEvent<SVGElement>) => {
       ev.preventDefault();
       (ev.currentTarget as Element).setPointerCapture(ev.pointerId);
+      dragBase.current = [...resolved[axis]];
       setInteracting(true);
     },
     onPointerMove: (ev: React.PointerEvent<SVGElement>) => {
       if (!(ev.currentTarget as Element).hasPointerCapture(ev.pointerId)) return;
-      const pos = toLocal(ev)[axis];
-      const next = [...resolved[axis]];
-      next[index] = pos;
-      commit(axis, next);
+      moveTo(axis, dragBase.current, index, toLocal(ev)[axis]);
     },
     onPointerUp: (ev: React.PointerEvent<SVGElement>) => {
       (ev.currentTarget as Element).releasePointerCapture(ev.pointerId);
@@ -123,15 +134,15 @@ function DividerMap() {
       }
       if (!dir) return;
       ev.preventDefault();
-      const next = [...resolved[axis]];
-      next[index] += dir * (ev.shiftKey ? 10 : 1);
-      commit(axis, next);
+      moveTo(axis, resolved[axis], index, resolved[axis][index] + dir * (ev.shiftKey ? 10 : 1));
     },
   });
 
   const onDouble = (ev: React.MouseEvent) => {
     const { x, y } = toLocal(ev);
     if (x < 0 || y < 0 || x > d.innerW || y > d.innerD) return;
+    const gap = d.dividers.thickness + 0.4;
+    if (resolved[ev.shiftKey ? 'y' : 'x'].some((v) => Math.abs(v - (ev.shiftKey ? y : x)) < gap)) return; // would merge with an existing divider
     // Add across the longer gap direction: nearer to a vertical line → X divider, else Y.
     if (ev.shiftKey) commit('y', [...resolved.y, y]);
     else commit('x', [...resolved.x, x]);

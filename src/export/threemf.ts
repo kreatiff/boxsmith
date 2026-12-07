@@ -69,3 +69,16 @@ export function encodeThreeMfObjects(objects: ThreeMfObject[], opts: ThreeMfOpti
 export function encodeThreeMf(positions: Float32Array, indices: Uint32Array, opts: ThreeMfOptions = {}): Uint8Array {
   return encodeThreeMfObjects([{ name: opts.title ?? 'Box', positions, indices }], opts);
 }
+
+/** Where to put the origin so the combined footprint of all objects sits in the middle of the bed. */
+export function centreOnBed(objects: { positions: Float32Array }[], bed: { x: number; y: number }): { x: number; y: number } {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const o of objects) {
+    for (let i = 0; i < o.positions.length; i += 3) {
+      x0 = Math.min(x0, o.positions[i]); x1 = Math.max(x1, o.positions[i]);
+      y0 = Math.min(y0, o.positions[i + 1]); y1 = Math.max(y1, o.positions[i + 1]);
+    }
+  }
+  if (!Number.isFinite(x0)) return { x: bed.x / 2, y: bed.y / 2 };
+  return { x: bed.x / 2 - (x0 + x1) / 2, y: bed.y / 2 - (y0 + y1) / 2 };
+}

@@ -1,5 +1,6 @@
 import type { Manifold, ManifoldToplevel } from 'manifold-3d/manifold.js';
 import { HINGE_GAP, LATCH, type Derived } from '../model/derive';
+import { dividerTops } from './dividers';
 import { ringPoints, type Footprint } from './path';
 
 /** Hinge axis in assembled (lid closed) coordinates. It runs along X. */
@@ -99,6 +100,15 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
         const keep = track(m.Manifold.cube([fp.halfW * 4, fp.halfD * 4, h * 4], true).translate([0, limit - fp.halfD * 2, 0]));
         rib = track(m.Manifold.intersection(rib, keep));
       }
+      const dv = d.dividers;
+      if ((dv.xs.length || dv.ys.length) && dividerTops(h, h, d)[0] > h - L.ribH - 0.01) {
+        // Dividers reach the rim: slot the rib wherever a divider passes under the lid.
+        const g = dv.thickness / 2 + L.clearance + 0.1;
+        const zc = h - L.ribH - 1;
+        const slot = (c: Manifold) => (rib = track(m.Manifold.difference(rib, track(c))));
+        for (const x of dv.xs) slot(m.Manifold.cube([2 * g, fp.halfD * 4, L.ribH + 2]).translate([x - g, -fp.halfD * 2, zc]));
+        for (const y of dv.ys) slot(m.Manifold.cube([fp.halfW * 4, 2 * g, L.ribH + 2]).translate([-fp.halfW * 2, y - g, zc]));
+      }
       if (L.magnet) {
         // Keep the rib clear of the magnet wedges inside the front wall.
         const mg = L.magnet;
@@ -143,8 +153,13 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
           );
         } else {
           // Box knuckle: a block anchored into the back wall, below the rim line.
-          const zlo = Math.max(0.5, z0 - R - 4);
-          boxSegs.push(cube(xa, xb, fp.halfD - 0.6, y0 + R, zlo, z0), barrel(xa, xb));
+          // Block anchored in the back wall; its underside runs at 45° from under the barrel to the wall so it prints without support.
+          const yw = fp.halfD - 0.6;
+          const zp = Math.max(0.5, z0 - R); // bottom of the barrel
+          const zq = zp - (y0 - yw);
+          const under: [number, number][] =
+            zq >= 0.5 ? [[yw, zq]] : [[y0 - (zp - 0.5), 0.5], [yw, 0.5]];
+          boxSegs.push(prism([[yw, z0], [y0 + R, z0], [y0, zp], ...under], xa, xb), barrel(xa, xb));
         }
       }
 
@@ -263,14 +278,31 @@ export function ribRelief(R: number, ribH: number, wall: number, clearance: numb
   return 12;
 }
 
-/** The lid as it is exported: flipped onto its top face (rib and knuckles up), next to the box. */
-export function layoutLid(lid: Manifold, d: Derived, boxMaxY: number) {
+/**
+ * The lid as it is exported: flipped onto its top face (rib and knuckles up), next to the box.
+ * It goes behind the box (+Y); when that does not fit the bed but beside it (+X) does, it goes beside.
+ */
+export function layoutLid(
+  lid: Manifold,
+  d: Derived,
+  box: { min: ArrayLike<number>; max: ArrayLike<number> },
+  bed?: { x: number; y: number },
+) {
+  const gap = 10;
   const flipped = lid.rotate([180, 0, 0]);
   const dropped = flipped.translate([0, 0, d.lid.rimZ + d.lid.thickness]);
   flipped.delete();
   const bb = dropped.boundingBox();
-  const ty = boxMaxY + 10 - bb.min[1];
-  const placed = dropped.translate([0, ty, 0]);
+  const boxW = box.max[0] - box.min[0];
+  const boxD = box.max[1] - box.min[1];
+  const lw = bb.max[0] - bb.min[0];
+  const ld = bb.max[1] - bb.min[1];
+  const fitsBehind = !bed || (Math.max(boxW, lw) <= bed.x && boxD + gap + ld <= bed.y);
+  const fitsBeside = !!bed && boxW + gap + lw <= bed.x && Math.max(boxD, ld) <= bed.y;
+  const beside = !fitsBehind && fitsBeside;
+  const tx = beside ? box.max[0] + gap - bb.min[0] : 0;
+  const ty = beside ? 0 : box.max[1] + gap - bb.min[1];
+  const placed = dropped.translate([tx, ty, 0]);
   dropped.delete();
-  return { solid: placed, ty, tz: d.lid.rimZ + d.lid.thickness };
+  return { solid: placed, tx, ty, tz: d.lid.rimZ + d.lid.thickness };
 }

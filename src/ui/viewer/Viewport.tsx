@@ -1,6 +1,6 @@
 import { Canvas } from '@react-three/fiber';
-import { Edges, GizmoHelper, GizmoViewport, Grid, Html, OrbitControls } from '@react-three/drei';
-import { useMemo, useRef, type ComponentRef } from 'react';
+import { GizmoHelper, GizmoViewport, Grid, Html, OrbitControls } from '@react-three/drei';
+import { useEffect, useMemo, useRef, type ComponentRef } from 'react';
 import * as THREE from 'three';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { useBoxStore } from '../../store/useBoxStore';
@@ -10,23 +10,50 @@ type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
+/** Section-view plane shared by the box and the lid (clipping planes work in world space). */
+function useClipping() {
+  const axis = useViewStore((s) => s.section.axis);
+  const pos = useViewStore((s) => s.section.pos);
+  return useMemo(() => {
+    if (!axis) return [];
+    // Keep the half with the smaller coordinate; the cut face is what you inspect.
+    const n = axis === 'x' ? new THREE.Vector3(-1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    return [new THREE.Plane(n, axis === 'x' ? pos : -pos)];
+  }, [axis, pos]);
+}
+
+/** Build a render geometry from a mesh and free its GPU buffers when it is replaced or unmounted. */
+function useMeshGeometry(mesh: { positions: Float32Array; indices: Uint32Array } | null) {
+  const geometry = useMemo(() => {
+    if (!mesh) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
+    g.setIndex(new THREE.BufferAttribute(mesh.indices, 1));
+    const creased = toCreasedNormals(g, THREE.MathUtils.degToRad(35));
+    g.dispose();
+    return creased;
+  }, [mesh]);
+  useEffect(() => () => geometry?.dispose(), [geometry]);
+  return geometry;
+}
+
+/** Crease outline of a mesh; its geometry is freed when the mesh changes (drei's <Edges> keeps its own copy alive). */
+function EdgeLines({ geometry }: { geometry: THREE.BufferGeometry }) {
+  const edges = useMemo(() => new THREE.EdgesGeometry(geometry, 35), [geometry]);
+  useEffect(() => () => edges.dispose(), [edges]);
+  return (
+    <lineSegments geometry={edges}>
+      <lineBasicMaterial color="#2a2a28" />
+    </lineSegments>
+  );
+}
+
 function BoxMesh() {
   const result = useBoxStore((s) => s.build.result);
   const tooBig = useBoxStore((s) => s.build.result?.warnings.some((w) => w.id === 'bed-size' || w.id === 'bed-height') ?? false);
-  const { display, section } = useViewStore();
-  const clipping = useMemo(() => {
-    if (!section.axis) return [];
-    // Keep the half with the smaller coordinate; the cut face is what you inspect.
-    const n = section.axis === 'x' ? new THREE.Vector3(-1, 0, 0) : new THREE.Vector3(0, 1, 0);
-    return [new THREE.Plane(n, section.axis === 'x' ? section.pos : -section.pos)];
-  }, [section.axis, section.pos]);
-  const geometry = useMemo(() => {
-    if (!result) return null;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
-    g.setIndex(new THREE.BufferAttribute(result.indices, 1));
-    return toCreasedNormals(g, THREE.MathUtils.degToRad(35));
-  }, [result]);
+  const display = useViewStore((s) => s.display);
+  const clipping = useClipping();
+  const geometry = useMeshGeometry(result);
 
   if (!geometry) return null;
   return (
@@ -39,7 +66,7 @@ function BoxMesh() {
         clippingPlanes={clipping}
         side={clipping.length ? THREE.DoubleSide : THREE.FrontSide}
       />
-      {display === 'solid' && !clipping.length && <Edges threshold={35} color="#2a2a28" lineWidth={1} />}
+      {display === 'solid' && !clipping.length && <EdgeLines geometry={geometry} />}
     </mesh>
   );
 }
@@ -47,26 +74,29 @@ function BoxMesh() {
 function LidMesh() {
   const lid = useBoxStore((s) => s.build.result?.lid ?? null);
   const { lidView, lidAngle, display } = useViewStore();
-  const geometry = useMemo(() => {
-    if (!lid) return null;
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.BufferAttribute(lid.positions, 3));
-    g.setIndex(new THREE.BufferAttribute(lid.indices, 1));
-    return toCreasedNormals(g, THREE.MathUtils.degToRad(35));
-  }, [lid]);
+  const clipping = useClipping();
+  const geometry = useMeshGeometry(lid);
   if (!lid || !geometry) return null;
 
+  const cut = lidView === 'closed' && clipping.length > 0; // the cut plane only makes sense with the lid on the box
   const mesh = (
-    <mesh geometry={geometry} castShadow receiveShadow>
-      <meshStandardMaterial color="#a9a79f" roughness={0.72} metalness={0.02} wireframe={display === 'wire'} />
-      {display === 'solid' && <Edges threshold={35} color="#2a2a28" lineWidth={1} />}
+    <mesh geometry={geometry} castShadow={!cut} receiveShadow={!cut}>
+      <meshStandardMaterial
+        color="#a9a79f"
+        roughness={0.72}
+        metalness={0.02}
+        wireframe={display === 'wire'}
+        clippingPlanes={cut ? clipping : []}
+        side={cut ? THREE.DoubleSide : THREE.FrontSide}
+      />
+      {display === 'solid' && !cut && <EdgeLines geometry={geometry} />}
     </mesh>
   );
   if (lidView === 'print') return mesh;
 
   // Closed pose is the print layout flipped back over the X axis (see layoutLid), optionally swung about the hinge axis.
   const closed = (
-    <group position={[0, lid.ty, lid.tz]} rotation={[Math.PI, 0, 0]}>
+    <group position={[-lid.tx, lid.ty, lid.tz]} rotation={[Math.PI, 0, 0]}>
       {mesh}
     </group>
   );
