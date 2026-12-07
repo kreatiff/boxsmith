@@ -17,6 +17,7 @@ type Store = {
   setWall: (id: WallId, value: WallHeight) => void;
   setAllHeights: (height: number) => void;
   setWalls: (walls: BoxParams['walls'], transition?: BoxParams['cornerTransition']) => void;
+  setDividers: (patch: Partial<BoxParams['dividers']>) => void;
   setInteracting: (v: boolean) => void;
   reset: () => void;
 };
@@ -43,6 +44,7 @@ export const useBoxStore = create<Store>()(
         }),
       setWalls: (walls, transition) =>
         set({ params: { ...get().params, walls, cornerTransition: transition ?? get().params.cornerTransition } }),
+      setDividers: (patch) => set({ params: { ...get().params, dividers: { ...get().params.dividers, ...patch } } }),
       setInteracting: (interacting) => set({ interacting }),
       reset: () => set({ params: DEFAULT_PARAMS }),
     }),

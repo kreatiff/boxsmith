@@ -3,6 +3,7 @@ import { useBoxStore } from '../../store/useBoxStore';
 import { NumberField } from './NumberField';
 import { WALL_IDS } from '../../model/schema';
 import { WallHeightsSection } from './WallHeightsSection';
+import { DividersSection } from './DividersSection';
 
 function Section({ title, children, open = true }: { title: string; children: ReactNode; open?: boolean }) {
   return (
@@ -47,6 +48,10 @@ export function Panel() {
 
       <Section title="Wall heights">
         <WallHeightsSection />
+      </Section>
+
+      <Section title="Dividers">
+        <DividersSection />
       </Section>
 
       <Section title="Walls & corners">

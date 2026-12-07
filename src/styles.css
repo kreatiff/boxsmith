@@ -135,6 +135,16 @@ input[type='range'] { width: 100%; accent-color: var(--accent); margin: 0; }
 .label-strong { font-weight: 500; }
 .segmented.small button { padding: 3px 10px; font-size: 12px; }
 
+/* Divider map */
+.divider-map { width: 100%; height: auto; background: #fff; border: 1px solid var(--line); border-radius: 6px; touch-action: none; user-select: none; }
+.map-cavity { fill: #f3f1ec; stroke: var(--line); }
+.map-div { stroke: var(--accent); stroke-linecap: butt; pointer-events: none; }
+.map-hit { stroke: transparent; stroke-width: 14; }
+.map-hit-x { cursor: ew-resize; }
+.map-hit-y { cursor: ns-resize; }
+.map-hit:hover, .map-hit:focus-visible { stroke: rgb(217 98 43 / 0.18); }
+.map-label { font-size: 9px; fill: var(--muted); pointer-events: none; }
+
 /* Viewport */
 .viewport { grid-area: view; position: relative; min-width: 0; min-height: 0; }
 .view-reset {

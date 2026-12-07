@@ -5,6 +5,7 @@ import { getManifold } from '../../src/geometry/manifold';
 import { DEFAULT_PARAMS, type BoxParams } from '../../src/model/schema';
 import { derive, type Derived } from '../../src/model/derive';
 import { heightAt } from '../../src/geometry/heights';
+import { pAtX, pAtY } from '../../src/geometry/dividers';
 import { heightPresets } from '../../src/model/presets';
 import { encodeStl } from '../../src/export/stl';
 
@@ -161,6 +162,107 @@ describe('wall heights (phase 2)', () => {
   it('adjacent auto walls fall back with a warning', () => {
     const d = derive(make({ walls: { front: { mode: 'flat', height: 30 }, right: { mode: 'auto' }, back: { mode: 'auto' }, left: { mode: 'flat', height: 50 } } }));
     expect(d.warnings.some((w) => w.id.startsWith('auto-'))).toBe(true);
+  });
+});
+
+describe('dividers (phase 3)', () => {
+  const div = (over: Partial<BoxParams['dividers']> = {}): BoxParams['dividers'] => ({ ...DEFAULT_PARAMS.dividers, ...over });
+  const sharp = { cornerRadius: 0, bottomChamfer: 0, wallThickness: 2, floorThickness: 2, width: 100, depth: 60 } as const;
+
+  it('one X divider adds the analytic volume and stays one fused solid', () => {
+    const base = buildBox(m, make({ ...sharp, walls: flat(40) }));
+    const withD = buildBox(m, make({ ...sharp, walls: flat(40), dividers: div({ x: { mode: 'count', count: 1 }, thickness: 2, heightMode: 'fixed', heightValue: 30 }) }));
+    // cavity depth 56, divider 2 thick, from floor top (2) to 30
+    expect(withD.stats.volume - base.stats.volume).toBeCloseTo(56 * 2 * 28, 0);
+    expect(withD.stats.genus).toBe(0);
+  });
+
+  it('follow mode on a scoop box tops the divider at the wall line', () => {
+    const p = make({
+      ...sharp,
+      walls: { front: { mode: 'flat', height: 30 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 90 }, left: { mode: 'auto' } },
+      dividers: div({ x: { mode: 'count', count: 1 }, thickness: 2 }),
+    });
+    const d = derive(p);
+    const r = buildBox(m, p);
+    expect(r.stats.genus).toBe(0);
+    // X divider at x=0 runs front(30)→back(90); a Y divider would sit at the mean of the sloped sides.
+    const noDiv = buildBox(m, { ...p, dividers: DEFAULT_PARAMS.dividers });
+    const avgTop = (30 + 90) / 2;
+    expect(r.stats.volume - noDiv.stats.volume).toBeCloseTo(56 * 2 * (avgTop - d.floor), -1);
+  });
+
+  it('3×2 grid with follow heights in a sloped rounded box is manifold', () => {
+    for (const t of ['linear', 'smooth', 'step'] as const) {
+      const r = buildBox(
+        m,
+        make({
+          walls: { front: { mode: 'flat', height: 30 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 80 }, left: { mode: 'auto' } },
+          cornerTransition: t,
+          dividers: div({ x: { mode: 'count', count: 2 }, y: { mode: 'count', count: 1 } }),
+        }),
+      );
+      expect(r.stats.genus, t).toBe(0);
+    }
+  });
+
+  it.each(['follow', 'fixed', 'percent'] as const)('%s height mode with dividers near rounded corners is manifold', (heightMode) => {
+    const r = buildBox(
+      m,
+      make({
+        cornerRadius: 15,
+        dividers: div({ heightMode, heightValue: 60, x: { mode: 'positions', positions: [3, 50, 109] }, y: { mode: 'positions', positions: [2, 40] } }),
+      }),
+    );
+    expect(r.stats.genus).toBe(0);
+  });
+
+  it('dividers too close are merged with a warning; out-of-range ones clamp', () => {
+    const d = derive(make({ dividers: div({ x: { mode: 'positions', positions: [50, 50.5, 5000] } }) }));
+    expect(d.warnings.some((w) => w.id === 'div-X-merge')).toBe(true);
+    expect(d.dividers.xs.length).toBe(2);
+    expect(Math.max(...d.dividers.xs)).toBeLessThan(d.innerW / 2);
+  });
+
+  it('contact points land on the right walls', () => {
+    const fp = { halfW: 50, halfD: 30, radius: 10, arcSegments: 8 };
+    expect(pAtX(0, fp, false)).toBeCloseTo(0.5);
+    expect(pAtX(0, fp, true)).toBeCloseTo(4.5);
+    expect(pAtY(0, fp, false)).toBeCloseTo(2.5);
+    expect(pAtY(0, fp, true)).toBeCloseTo(6.5);
+    expect(pAtX(45, fp, false)).toBeGreaterThan(1);
+    expect(pAtX(45, fp, false)).toBeLessThan(2);
+    expect(pAtX(-45, fp, true)).toBeGreaterThan(5);
+    expect(pAtX(-45, fp, true)).toBeLessThan(6);
+    expect(pAtY(-25, fp, true)).toBeGreaterThan(7);
+    expect(pAtY(25, fp, false)).toBeGreaterThan(3);
+    expect(pAtY(25, fp, false)).toBeLessThan(4);
+  });
+
+  it('random dividers on random boxes stay manifold', () => {
+    let seed = 99;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const range = (a: number, b: number) => a + (b - a) * rnd();
+    for (let i = 0; i < 60; i++) {
+      const p = make({
+        width: range(30, 200),
+        depth: range(30, 200),
+        wallThickness: range(0.8, 4),
+        cornerRadius: range(0, 30),
+        walls: { front: { mode: 'flat', height: range(10, 100) }, right: { mode: 'auto' }, back: { mode: 'flat', height: range(10, 100) }, left: { mode: 'auto' } },
+        cornerTransition: (['linear', 'smooth', 'step'] as const)[Math.floor(rnd() * 3)],
+        dividers: div({
+          x: rnd() < 0.5 ? { mode: 'count', count: Math.floor(range(0, 4)) } : { mode: 'positions', positions: [range(0, 200), range(0, 200)] },
+          y: { mode: 'count', count: Math.floor(range(0, 3)) },
+          heightMode: (['follow', 'fixed', 'percent'] as const)[Math.floor(rnd() * 3)],
+          heightValue: range(10, 100),
+          thickness: range(0.6, 3),
+          followOffset: range(0, 5),
+        }),
+      });
+      const r = buildBox(m, p, rnd() < 0.5 ? 'preview' : 'full');
+      expect(r.stats.genus, JSON.stringify(p)).toBe(0);
+    }
   });
 });
 

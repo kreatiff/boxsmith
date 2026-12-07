@@ -1,6 +1,7 @@
 import type { ManifoldToplevel, Manifold } from 'manifold-3d/manifold.js';
 import { derive, type Derived, type Warning } from '../model/derive';
 import type { BoxParams } from '../model/schema';
+import { buildDividers } from './dividers';
 import { heightAt } from './heights';
 import { arcSegmentsFor, ringPoints, type Footprint } from './path';
 import { flatRimProfile } from './profile';
@@ -41,7 +42,9 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
   try {
     const shell = track(buildShell(m, fp, d));
     const floor = track(buildFloor(m, fp, d));
-    const box = track(m.Manifold.union(shell, floor));
+    const dividers = buildDividers(m, fp, d);
+    const body = track(m.Manifold.union(shell, floor));
+    const box = dividers ? track(m.Manifold.union(body, track(dividers))) : body;
 
     const status = box.status();
     if (status !== 'NoError') throw new Error(`Geometry kernel error: ${status}`);

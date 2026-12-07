@@ -1,4 +1,4 @@
-import { WALL_IDS, type BoxParams, type WallHeight, type WallId } from './schema';
+import { WALL_IDS, type BoxParams, type DividerSet, type WallHeight, type WallId } from './schema';
 
 export type Warning = { id: string; message: string };
 
@@ -19,8 +19,55 @@ export type Derived = {
   cornerTransition: BoxParams['cornerTransition'];
   maxHeight: number;
   minHeight: number;
+  dividers: {
+    /** Absolute centre positions, origin at the box centre. */
+    xs: number[];
+    ys: number[];
+    thickness: number;
+    heightMode: BoxParams['dividers']['heightMode'];
+    heightValue: number;
+    followOffset: number;
+  };
   warnings: Warning[];
 };
+
+/** Resolve a divider set into sorted centre offsets (from the inner start edge), clamped inside the cavity. */
+export function resolveDividerSet(
+  set: DividerSet,
+  inner: number,
+  t: number,
+  warn: (id: string, msg: string) => void,
+  axis: string,
+): number[] {
+  const raw =
+    set.mode === 'count'
+      ? Array.from({ length: set.count }, (_, i) => (inner * (i + 1)) / (set.count + 1))
+      : [...set.positions];
+  // A divider may sink up to 0.2 mm into a wall (never sit exactly flush, or it would not fuse to it).
+  const lo = t / 2 - 0.2;
+  const hi = inner - t / 2 + 0.2;
+  if (hi < lo || inner < t + 2) {
+    if (raw.length) warn(`div-${axis}-room`, `No room for ${axis}-dividers at this size.`);
+    return [];
+  }
+  const sorted = raw.map((v) => Math.min(hi, Math.max(lo, v))).sort((a, b) => a - b);
+  const out: number[] = [];
+  for (const v of sorted) {
+    if (out.length && v - out[out.length - 1] < t + 0.4) {
+      warn(`div-${axis}-merge`, `Two ${axis}-dividers were too close together; one was dropped.`);
+      continue;
+    }
+    out.push(v);
+  }
+  const edges = [0, ...out.flatMap((v) => [v - t / 2, v + t / 2]), inner];
+  for (let i = 0; i < edges.length; i += 2) {
+    if (edges[i + 1] - edges[i] < 2) {
+      warn(`div-${axis}-narrow`, `A compartment along ${axis} is narrower than 2 mm.`);
+      break;
+    }
+  }
+  return out;
+}
 
 const NOZZLE = 0.4;
 const MIN_INNER = 2;
@@ -79,11 +126,19 @@ export function derive(p: BoxParams): Derived {
 
   if (floor > minHeight - 0.4) floor = Math.max(0.4, minHeight - 0.4);
 
+  const innerW = outerW - 2 * wall;
+  const innerD = outerD - 2 * wall;
+  const dv = p.dividers;
+  const dt = dv.thickness;
+  const xs = resolveDividerSet(dv.x, innerW, dt, warn, 'X').map((v) => v - innerW / 2);
+  const ys = resolveDividerSet(dv.y, innerD, dt, warn, 'Y').map((v) => v - innerD / 2);
+
   return {
     outerW,
     outerD,
-    innerW: outerW - 2 * wall,
-    innerD: outerD - 2 * wall,
+    innerW,
+    innerD,
+    dividers: { xs, ys, thickness: dt, heightMode: dv.heightMode, heightValue: dv.heightValue, followOffset: dv.followOffset },
     wall,
     floor,
     rOuter,

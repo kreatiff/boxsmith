@@ -17,6 +17,26 @@ export type WallHeight = z.infer<typeof WallHeightSchema>;
 export const WALL_IDS = ['front', 'right', 'back', 'left'] as const;
 export type WallId = (typeof WALL_IDS)[number];
 
+export const DividerSetSchema = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('count'), count: z.number().int().min(0).max(20) }),
+  z.object({ mode: z.literal('positions'), positions: z.array(z.number().min(0).max(1000)).max(20) }),
+]);
+export type DividerSet = z.infer<typeof DividerSetSchema>;
+
+export const DividersSchema = z.object({
+  /** Dividers running front↔back, positioned along X (mm from the inner left wall in `positions` mode). */
+  x: DividerSetSchema.default({ mode: 'count', count: 0 }),
+  /** Dividers running left↔right, positioned along Y (mm from the inner front wall in `positions` mode). */
+  y: DividerSetSchema.default({ mode: 'count', count: 0 }),
+  thickness: z.number().min(0.4).max(10).default(1.2),
+  heightMode: z.enum(['follow', 'fixed', 'percent']).default('follow'),
+  /** mm for `fixed`, % of the following height for `percent`. */
+  heightValue: z.number().min(1).max(500).default(30),
+  /** mm below the wall line when following. */
+  followOffset: z.number().min(0).max(100).default(0),
+});
+export type Dividers = z.infer<typeof DividersSchema>;
+
 export const BoxParamsSchema = z.object({
   version: z.literal(SCHEMA_VERSION).default(SCHEMA_VERSION),
   dimensionMode: z.enum(['outer', 'inner']).default('outer'),
@@ -40,6 +60,7 @@ export const BoxParamsSchema = z.object({
       left: { mode: 'flat', height: 50 },
     }),
   cornerTransition: z.enum(['linear', 'smooth', 'step']).default('smooth'),
+  dividers: DividersSchema.default(DividersSchema.parse({})),
 });
 
 export type BoxParams = z.infer<typeof BoxParamsSchema>;
