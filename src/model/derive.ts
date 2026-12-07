@@ -17,6 +17,7 @@ export type Derived = {
   /** Indexed 0..3 = front, right, back, left (CCW from front-left). */
   wallEnds: [WallEnds, WallEnds, WallEnds, WallEnds];
   cornerTransition: BoxParams['cornerTransition'];
+  rim: { style: BoxParams['rim']['style']; size: number };
   maxHeight: number;
   minHeight: number;
   dividers: {
@@ -30,6 +31,29 @@ export type Derived = {
   };
   warnings: Warning[];
 };
+
+/** Clamp rim parameters so the profile can never self-intersect; bead falls back to rounded when it would not overhang. */
+function resolveRim(
+  rim: BoxParams['rim'],
+  wall: number,
+  innerMin: number,
+  usableHeight: number,
+  warn: (id: string, msg: string) => void,
+): Derived['rim'] {
+  if (rim.style === 'flat') return { style: 'flat', size: 0 };
+  if (rim.style === 'bead') {
+    const maxD = Math.max(wall, Math.min(usableHeight * 0.6, wall * 4, wall + innerMin / 2 - 1));
+    const D = Math.min(rim.size, maxD);
+    if (D < rim.size) warn('rim-clamped', `Bead diameter clamped to ${D.toFixed(1)} mm.`);
+    if (D > wall * 2) warn('bead-overhang', 'Large bead: the underside overhangs a lot and may need supports.');
+    if (D <= wall + 0.05) return { style: 'rounded', size: wall / 2 };
+    return { style: 'bead', size: D };
+  }
+  const max = Math.min(wall / 2, usableHeight / 2);
+  const size = Math.min(rim.size, max);
+  if (size < rim.size) warn('rim-clamped', `Rim ${rim.style} size clamped to ${size.toFixed(2)} mm (half the wall thickness).`);
+  return { style: rim.style, size };
+}
 
 /** Resolve a divider set into sorted centre offsets (from the inner start edge), clamped inside the cavity. */
 export function resolveDividerSet(
@@ -113,6 +137,10 @@ export function derive(p: BoxParams): Derived {
     warn('height-clamped', `Wall heights below the floor (${floor} mm) were raised to ${minAllowedHeight.toFixed(1)} mm.`);
   }
 
+  const bed = p.printer;
+  const fitsFlat = (outerW <= bed.bedX && outerD <= bed.bedY) || (outerW <= bed.bedY && outerD <= bed.bedX);
+  if (!fitsFlat) warn('bed-size', `Footprint ${outerW.toFixed(0)} × ${outerD.toFixed(0)} mm is larger than the ${bed.bedX} × ${bed.bedY} mm bed.`);
+
   const heights = wallEnds.flatMap((w) => [w.start, w.end]);
   const maxHeight = Math.max(...heights);
   const minHeight = Math.min(...heights);
@@ -124,7 +152,12 @@ export function derive(p: BoxParams): Derived {
     if (p.bottomChamfer > 0) warn('chamfer-clamped', `Bottom chamfer clamped to ${chamfer.toFixed(2)} mm.`);
   }
 
+  if (Math.max(...wallEnds.flatMap((w) => [w.start, w.end])) > bed.bedZ) {
+    warn('bed-height', `Tallest wall is above the ${bed.bedZ} mm printer height.`);
+  }
   if (floor > minHeight - 0.4) floor = Math.max(0.4, minHeight - 0.4);
+
+  const rim = resolveRim(p.rim, wall, Math.min(outerW, outerD) - 2 * wall, minHeight - chamfer, warn);
 
   const innerW = outerW - 2 * wall;
   const innerD = outerD - 2 * wall;
@@ -145,6 +178,7 @@ export function derive(p: BoxParams): Derived {
     chamfer,
     wallEnds,
     cornerTransition: p.cornerTransition,
+    rim,
     maxHeight,
     minHeight,
     warnings,

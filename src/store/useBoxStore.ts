@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware';
 import { DEFAULT_PARAMS, parseParams, type BoxParams, type WallHeight, type WallId } from '../model/schema';
 import type { BuildResult } from '../geometry/assemble';
 import { geometryWorker } from '../worker/client';
+import { paramsFromHash } from '../model/urlState';
 
 type BuildState =
   | { status: 'idle' | 'building'; result: BuildResult | null; error: null }
@@ -19,6 +20,11 @@ type Store = {
   setWalls: (walls: BoxParams['walls'], transition?: BoxParams['cornerTransition']) => void;
   setDividers: (patch: Partial<BoxParams['dividers']>) => void;
   setInteracting: (v: boolean) => void;
+  /** Replace all params (presets, file load, share link) as one undoable step. */
+  load: (p: BoxParams) => void;
+  undo: () => void;
+  redo: () => void;
+  history: { past: BoxParams[]; future: BoxParams[] };
   reset: () => void;
 };
 
@@ -46,6 +52,24 @@ export const useBoxStore = create<Store>()(
         set({ params: { ...get().params, walls, cornerTransition: transition ?? get().params.cornerTransition } }),
       setDividers: (patch) => set({ params: { ...get().params, dividers: { ...get().params.dividers, ...patch } } }),
       setInteracting: (interacting) => set({ interacting }),
+      history: { past: [], future: [] },
+      load: (p) => set({ params: p }),
+      undo: () => {
+        const { history, params } = get();
+        const prev = history.past[history.past.length - 1];
+        if (!prev) return;
+        skipHistory = true;
+        lastEdit = 0;
+        set({ params: prev, history: { past: history.past.slice(0, -1), future: [params, ...history.future] } });
+      },
+      redo: () => {
+        const { history, params } = get();
+        const next = history.future[0];
+        if (!next) return;
+        skipHistory = true;
+        lastEdit = 0;
+        set({ params: next, history: { past: [...history.past, params], future: history.future.slice(1) } });
+      },
       reset: () => set({ params: DEFAULT_PARAMS }),
     }),
     {
@@ -58,6 +82,26 @@ export const useBoxStore = create<Store>()(
     },
   ),
 );
+
+// ---- Undo history: edits within 600 ms of each other (slider drags, typing) collapse into one step ----
+let skipHistory = false;
+let lastEdit = 0;
+const HISTORY_LIMIT = 100;
+
+useBoxStore.subscribe((s, prev) => {
+  if (s.params === prev.params) return;
+  if (skipHistory) {
+    skipHistory = false;
+    return;
+  }
+  const now = Date.now();
+  const coalesce = now - lastEdit < 600 && s.history.past.length > 0;
+  lastEdit = now;
+  if (coalesce && s.history.future.length === 0) return;
+  useBoxStore.setState({
+    history: { past: [...s.history.past, prev.params].slice(-HISTORY_LIMIT), future: [] },
+  });
+});
 
 // ---- Rebuild loop: debounce param changes, drop stale results ----
 let requestId = 0;
@@ -87,3 +131,9 @@ useBoxStore.subscribe((s, prev) => {
   if (s.params !== prev.params || s.interacting !== prev.interacting) scheduleBuild();
 });
 scheduleBuild();
+
+// A share link in the URL wins over the autosaved design.
+{
+  const shared = typeof location !== 'undefined' ? paramsFromHash(location.hash) : null;
+  if (shared) useBoxStore.setState({ params: shared });
+}

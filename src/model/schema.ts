@@ -37,6 +37,20 @@ export const DividersSchema = z.object({
 });
 export type Dividers = z.infer<typeof DividersSchema>;
 
+export const RimSchema = z.object({
+  style: z.enum(['flat', 'rounded', 'chamfer', 'bead']).default('flat'),
+  /** Rounding radius / bevel size, or bead diameter, in mm. */
+  size: z.number().min(0.2).max(20).default(1),
+});
+export type Rim = z.infer<typeof RimSchema>;
+
+export const PrinterSchema = z.object({
+  bedX: z.number().min(20).max(2000).default(256),
+  bedY: z.number().min(20).max(2000).default(256),
+  bedZ: z.number().min(20).max(2000).default(256),
+});
+export type Printer = z.infer<typeof PrinterSchema>;
+
 export const BoxParamsSchema = z.object({
   version: z.literal(SCHEMA_VERSION).default(SCHEMA_VERSION),
   dimensionMode: z.enum(['outer', 'inner']).default('outer'),
@@ -60,6 +74,8 @@ export const BoxParamsSchema = z.object({
       left: { mode: 'flat', height: 50 },
     }),
   cornerTransition: z.enum(['linear', 'smooth', 'step']).default('smooth'),
+  rim: RimSchema.default(RimSchema.parse({})),
+  printer: PrinterSchema.default(PrinterSchema.parse({})),
   dividers: DividersSchema.default(DividersSchema.parse({})),
 });
 

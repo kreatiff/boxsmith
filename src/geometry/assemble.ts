@@ -4,7 +4,7 @@ import type { BoxParams } from '../model/schema';
 import { buildDividers } from './dividers';
 import { heightAt } from './heights';
 import { arcSegmentsFor, ringPoints, type Footprint } from './path';
-import { flatRimProfile } from './profile';
+import { wallProfile } from './profile';
 import { sweepShell } from './shell';
 
 export type Quality = 'preview' | 'full';
@@ -40,7 +40,7 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
   const owned: Manifold[] = [];
   const track = <T extends Manifold>(x: T) => (owned.push(x), x);
   try {
-    const shell = track(buildShell(m, fp, d));
+    const shell = track(buildShell(m, fp, d, quality));
     const floor = track(buildFloor(m, fp, d));
     const dividers = buildDividers(m, fp, d);
     const body = track(m.Manifold.union(shell, floor));
@@ -68,8 +68,9 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
   }
 }
 
-function buildShell(m: ManifoldToplevel, fp: Footprint, d: Derived): Manifold {
-  const raw = sweepShell(fp, flatRimProfile(d.wall, d.chamfer), (p) => heightAt(p, d));
+function buildShell(m: ManifoldToplevel, fp: Footprint, d: Derived, quality: Quality): Manifold {
+  const profile = wallProfile(d.wall, d.chamfer, d.rim, quality === 'full' ? 8 : 3);
+  const raw = sweepShell(fp, profile, (p) => heightAt(p, d));
   const shell = m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: raw.positions, triVerts: raw.indices }));
   const status = shell.status();
   if (status !== 'NoError') {

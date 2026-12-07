@@ -4,6 +4,7 @@ import { NumberField } from './NumberField';
 import { WALL_IDS } from '../../model/schema';
 import { WallHeightsSection } from './WallHeightsSection';
 import { DividersSection } from './DividersSection';
+import { RimSection } from './RimSection';
 
 function Section({ title, children, open = true }: { title: string; children: ReactNode; open?: boolean }) {
   return (
@@ -52,6 +53,10 @@ export function Panel() {
 
       <Section title="Dividers">
         <DividersSection />
+      </Section>
+
+      <Section title="Rim & printer">
+        <RimSection />
       </Section>
 
       <Section title="Walls & corners">

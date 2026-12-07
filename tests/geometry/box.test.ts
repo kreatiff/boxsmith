@@ -266,6 +266,68 @@ describe('dividers (phase 3)', () => {
   });
 });
 
+describe('rim styles (phase 4)', () => {
+  const rimOf = (style: BoxParams['rim']['style'], size = 1): BoxParams['rim'] => ({ style, size });
+
+  it.each(['flat', 'rounded', 'chamfer', 'bead'] as const)('%s rim is manifold on sloped, rounded and sharp boxes', (style) => {
+    for (const cornerRadius of [0, 3, 12]) {
+      for (const pr of heightPresets(60)) {
+        for (const size of [0.4, 1, 3, 6]) {
+          const r = buildBox(m, make({ cornerRadius, walls: pr.walls, rim: rimOf(style, size), dividers: { ...DEFAULT_PARAMS.dividers, x: { mode: 'count', count: 1 } } }));
+          expect(r.stats.genus, `${style}/${pr.id}/r${cornerRadius}/s${size}`).toBe(0);
+        }
+      }
+    }
+  });
+
+  it('rounded and chamfer rims keep outer dimensions and remove a little material', () => {
+    const base = { cornerRadius: 0, bottomChamfer: 0, wallThickness: 2, walls: flat(40) } as const;
+    const flatR = buildBox(m, make({ ...base, rim: rimOf('flat') }));
+    for (const style of ['rounded', 'chamfer'] as const) {
+      const r = buildBox(m, make({ ...base, rim: rimOf(style, 1) }));
+      expect(r.stats.outer.h).toBeCloseTo(40, 3);
+      expect(r.stats.outer.w).toBeCloseTo(120, 3);
+      expect(r.stats.volume).toBeLessThan(flatR.stats.volume);
+    }
+    // chamfer removes 2 × (½·1·1) mm² of section along the perimeter
+    const ch = buildBox(m, make({ ...base, rim: rimOf('chamfer', 1) }));
+    expect(flatR.stats.volume - ch.stats.volume).toBeCloseTo(1 * (2 * (118 + 78)) * 1 - 0, -1);
+  });
+
+  it('bead overhangs both faces and reaches the wall height', () => {
+    const r = buildBox(m, make({ cornerRadius: 4, wallThickness: 1.6, walls: flat(40), rim: rimOf('bead', 4) }));
+    expect(r.stats.outer.h).toBeCloseTo(40, 3);
+    expect(r.stats.outer.w).toBeCloseTo(120 + 2 * (2 - 0.8), 2);
+  });
+
+  it('oversized rim sizes are clamped with a warning', () => {
+    const d = derive(make({ rim: rimOf('rounded', 20) }));
+    expect(d.rim.size).toBeLessThanOrEqual(d.wall / 2 + 1e-9);
+    expect(d.warnings.some((w) => w.id === 'rim-clamped')).toBe(true);
+  });
+
+  it('random rims on random boxes stay manifold', () => {
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const range = (a: number, b: number) => a + (b - a) * rnd();
+    for (let i = 0; i < 80; i++) {
+      const p = make({
+        width: range(8, 200),
+        depth: range(8, 200),
+        wallThickness: range(0.4, 5),
+        cornerRadius: range(0, 40),
+        bottomChamfer: range(0, 2),
+        walls: { front: { mode: 'flat', height: range(3, 100) }, right: { mode: 'auto' }, back: { mode: 'flat', height: range(3, 100) }, left: { mode: 'auto' } },
+        cornerTransition: (['linear', 'smooth', 'step'] as const)[Math.floor(rnd() * 3)],
+        rim: { style: (['flat', 'rounded', 'chamfer', 'bead'] as const)[Math.floor(rnd() * 4)], size: range(0.2, 12) },
+        dividers: { ...DEFAULT_PARAMS.dividers, x: { mode: 'count', count: Math.floor(range(0, 3)) } },
+      });
+      const r = buildBox(m, p, rnd() < 0.5 ? 'preview' : 'full');
+      expect(r.stats.genus, JSON.stringify(p)).toBe(0);
+    }
+  });
+});
+
 describe('derive', () => {
   it('auto walls slope between neighbours', () => {
     const d = derive(
@@ -290,5 +352,57 @@ describe('encodeStl', () => {
     const tris = r.indices.length / 3;
     expect(buf.byteLength).toBe(84 + 50 * tris);
     expect(new DataView(buf).getUint32(80, true)).toBe(tris);
+  });
+});
+
+describe('3MF export and share URLs (phase 4)', () => {
+  it('3MF package has the required parts and one triangle per index triple', async () => {
+    const { unzipSync, strFromU8 } = await import('fflate');
+    const { encodeThreeMf } = await import('../../src/export/threemf');
+    const r = buildBox(m, DEFAULT_PARAMS);
+    const files = unzipSync(encodeThreeMf(r.positions, r.indices, { title: 'T', place: { x: 128, y: 128 } }));
+    expect(Object.keys(files).sort()).toEqual(['3D/3dmodel.model', '[Content_Types].xml', '_rels/.rels']);
+    const xml = strFromU8(files['3D/3dmodel.model']);
+    expect(xml).toContain('unit="millimeter"');
+    expect((xml.match(/<vertex /g) ?? []).length).toBe(r.positions.length / 3);
+    expect((xml.match(/<triangle /g) ?? []).length).toBe(r.indices.length / 3);
+    expect(xml).toContain('transform="1 0 0 0 1 0 0 0 1 128 128 0"');
+    expect(xml.trim().endsWith('</model>')).toBe(true);
+  });
+
+  it('share string round-trips params, and garbage decodes to null', async () => {
+    const { encodeParams, decodeParams, paramsFromHash } = await import('../../src/model/urlState');
+    const p = make({ width: 77, rim: { style: 'bead', size: 3 }, dividers: { ...DEFAULT_PARAMS.dividers, x: { mode: 'positions', positions: [10, 20] } } });
+    expect(decodeParams(encodeParams(p))).toEqual(p);
+    expect(paramsFromHash(`#p=${encodeParams(p)}`)).toEqual(p);
+    expect(decodeParams('%%%')).toBeNull();
+    expect(paramsFromHash('#nothing')).toBeNull();
+  });
+
+  it('old saved params without newer sections get defaults', async () => {
+    const { parseParams } = await import('../../src/model/schema');
+    const old = { version: 1, width: 90 };
+    const p = parseParams(old);
+    expect(p.width).toBe(90);
+    expect(p.rim.style).toBe('flat');
+    expect(p.dividers.x).toEqual({ mode: 'count', count: 0 });
+  });
+});
+
+describe('design presets', () => {
+  it('every design preset parses and builds a watertight box within the bed', async () => {
+    const { DESIGN_PRESETS } = await import('../../src/model/presets');
+    const { parseParams } = await import('../../src/model/schema');
+    for (const pr of DESIGN_PRESETS) {
+      const p = parseParams({ ...DEFAULT_PARAMS, ...pr.params });
+      const r = buildBox(m, p);
+      expect(r.stats.genus, pr.id).toBe(0);
+      expect(r.warnings.filter((w) => w.id.startsWith('bed-')), pr.id).toEqual([]);
+    }
+  });
+
+  it('warns when the box exceeds the printer bed', () => {
+    const d = derive(make({ width: 300, depth: 300, printer: { bedX: 220, bedY: 220, bedZ: 250 } }));
+    expect(d.warnings.some((w) => w.id === 'bed-size')).toBe(true);
   });
 });

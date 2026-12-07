@@ -1,18 +1,25 @@
 import { Canvas } from '@react-three/fiber';
-import { Edges, GizmoHelper, GizmoViewport, Grid, OrbitControls } from '@react-three/drei';
+import { Edges, GizmoHelper, GizmoViewport, Grid, Html, OrbitControls } from '@react-three/drei';
 import { useMemo, useRef, type ComponentRef } from 'react';
 import * as THREE from 'three';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { useBoxStore } from '../../store/useBoxStore';
+import { useViewStore } from '../../store/useViewStore';
 
 type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
-const BED = 256;
-
 function BoxMesh() {
   const result = useBoxStore((s) => s.build.result);
+  const tooBig = useBoxStore((s) => s.build.result?.warnings.some((w) => w.id === 'bed-size' || w.id === 'bed-height') ?? false);
+  const { display, section } = useViewStore();
+  const clipping = useMemo(() => {
+    if (!section.axis) return [];
+    // Keep the half with the smaller coordinate; the cut face is what you inspect.
+    const n = section.axis === 'x' ? new THREE.Vector3(-1, 0, 0) : new THREE.Vector3(0, 1, 0);
+    return [new THREE.Plane(n, section.axis === 'x' ? section.pos : -section.pos)];
+  }, [section.axis, section.pos]);
   const geometry = useMemo(() => {
     if (!result) return null;
     const g = new THREE.BufferGeometry();
@@ -23,16 +30,62 @@ function BoxMesh() {
 
   if (!geometry) return null;
   return (
-    <mesh geometry={geometry} castShadow receiveShadow>
-      <meshStandardMaterial color="#8b8a84" roughness={0.72} metalness={0.02} />
-      <Edges threshold={35} color="#2a2a28" lineWidth={1} />
+    <mesh geometry={geometry} castShadow={!clipping.length} receiveShadow={!clipping.length}>
+      <meshStandardMaterial
+        color={tooBig ? '#c9574a' : '#8b8a84'}
+        roughness={0.72}
+        metalness={0.02}
+        wireframe={display === 'wire'}
+        clippingPlanes={clipping}
+        side={clipping.length ? THREE.DoubleSide : THREE.FrontSide}
+      />
+      {display === 'solid' && !clipping.length && <Edges threshold={35} color="#2a2a28" lineWidth={1} />}
     </mesh>
+  );
+}
+
+function DimLabels() {
+  const o = useBoxStore((s) => s.build.result?.stats.outer);
+  const dims = useViewStore((s) => s.dims);
+  if (!o || !dims) return null;
+  const f = (n: number) => `${n.toFixed(1)} mm`;
+  return (
+    <>
+      <Html position={[0, -o.d / 2 - 6, 0]} center zIndexRange={[10, 0]}><div className="dim-label">W {f(o.w)}</div></Html>
+      <Html position={[o.w / 2 + 6, 0, 0]} center zIndexRange={[10, 0]}><div className="dim-label">D {f(o.d)}</div></Html>
+      <Html position={[-o.w / 2 - 6, o.d / 2 + 6, o.h / 2]} center zIndexRange={[10, 0]}><div className="dim-label">H {f(o.h)}</div></Html>
+    </>
+  );
+}
+
+function ViewControls() {
+  const v = useViewStore();
+  const o = useBoxStore((s) => s.build.result?.stats.outer);
+  const half = v.section.axis === 'y' ? (o?.d ?? 80) / 2 : (o?.w ?? 120) / 2;
+  const seg = <T extends string>(label: string, value: T, options: [T, string][], on: (x: T) => void) => (
+    <div className="segmented" role="radiogroup" aria-label={label}>
+      {options.map(([k, t]) => (
+        <button key={k} role="radio" aria-checked={value === k} className={value === k ? 'on' : ''} onClick={() => on(k)}>{t}</button>
+      ))}
+    </div>
+  );
+  return (
+    <div className="view-controls">
+      {seg('Display', v.display, [['solid', 'Solid'], ['wire', 'Wire']], (display) => v.set({ display }))}
+      {seg('Section', v.section.axis ?? 'off', [['off', 'No cut'], ['x', 'Cut X'], ['y', 'Cut Y']], (a) => v.set({ section: { axis: a === 'off' ? null : a, pos: 0 } }))}
+      {v.section.axis && (
+        <input type="range" aria-label="Section position" min={-half} max={half} step={0.5} value={v.section.pos} onChange={(e) => v.set({ section: { ...v.section, pos: Number(e.target.value) } })} />
+      )}
+      <label><input type="checkbox" checked={v.dims} onChange={(e) => v.set({ dims: e.target.checked })} /> Dimensions</label>
+    </div>
   );
 }
 
 export function Viewport() {
   const controls = useRef<OrbitControlsImpl>(null);
   const h = useBoxStore((s) => s.build.result?.stats.outer.h ?? 50);
+  const bedX = useBoxStore((s) => s.params.printer.bedX);
+  const bedY = useBoxStore((s) => s.params.printer.bedY);
 
   const resetView = () => {
     const c = controls.current;
@@ -44,7 +97,7 @@ export function Viewport() {
 
   return (
     <div className="viewport">
-      <Canvas shadows camera={{ position: [170, -230, 170], fov: 35, near: 1, far: 5000 }} dpr={[1, 2]}>
+      <Canvas shadows gl={{ localClippingEnabled: true }} camera={{ position: [170, -230, 170], fov: 35, near: 1, far: 5000 }} dpr={[1, 2]}>
         <color attach="background" args={['#ecebe7']} />
         <hemisphereLight args={['#ffffff', '#b9b6ad', 1.1]} />
         <directionalLight position={[120, -160, 260]} intensity={1.6} castShadow shadow-mapSize={[2048, 2048]}>
@@ -53,11 +106,12 @@ export function Viewport() {
         <directionalLight position={[-200, 150, 80]} intensity={0.5} />
 
         <BoxMesh />
+        <DimLabels />
 
         <Grid
           rotation={[Math.PI / 2, 0, 0]}
           position={[0, 0, -0.01]}
-          args={[BED, BED]}
+          args={[bedX, bedY]}
           cellSize={10}
           cellThickness={0.6}
           cellColor="#c9c6bd"
@@ -68,7 +122,7 @@ export function Viewport() {
           infiniteGrid={false}
         />
         <mesh position={[0, 0, -0.05]} receiveShadow>
-          <planeGeometry args={[BED, BED]} />
+          <planeGeometry args={[bedX, bedY]} />
           <shadowMaterial opacity={0.12} />
         </mesh>
 
@@ -77,6 +131,7 @@ export function Viewport() {
           <GizmoViewport axisColors={['#d0533c', '#3f9a52', '#3a6fd0']} labelColor="white" />
         </GizmoHelper>
       </Canvas>
+      <ViewControls />
       <button className="view-reset" onClick={resetView}>Reset view</button>
     </div>
   );

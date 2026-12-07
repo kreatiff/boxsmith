@@ -1,31 +1,8 @@
 import { useBoxStore } from './store/useBoxStore';
 import { Panel } from './ui/panel/Panel';
 import { Viewport } from './ui/viewer/Viewport';
-import { encodeStl } from './export/stl';
-import { downloadBlob, exportFilename } from './export/download';
-
-function Toolbar() {
-  const result = useBoxStore((s) => s.build.result);
-  const params = useBoxStore((s) => s.params);
-  const reset = useBoxStore((s) => s.reset);
-
-  const exportStl = () => {
-    if (!result) return;
-    downloadBlob(encodeStl(result.positions, result.indices), exportFilename(params, 'stl'), 'model/stl');
-  };
-
-  return (
-    <header className="toolbar">
-      <div className="brand">
-        <span className="logo" aria-hidden>▢</span> Box Designer
-      </div>
-      <div className="toolbar-actions">
-        <button className="ghost" onClick={reset}>Reset to defaults</button>
-        <button className="primary" onClick={exportStl} disabled={!result}>Export STL</button>
-      </div>
-    </header>
-  );
-}
+import { Toolbar } from './ui/Toolbar';
+import { useEffect } from 'react';
 
 function StatusBar() {
   const build = useBoxStore((s) => s.build);
@@ -55,6 +32,20 @@ function StatusBar() {
 }
 
 export function App() {
+  const undo = useBoxStore((s) => s.undo);
+  const redo = useBoxStore((s) => s.redo);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement;
+      if (t.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'range') return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+      else if (k === 'y') { e.preventDefault(); redo(); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [undo, redo]);
   return (
     <div className="app">
       <Toolbar />

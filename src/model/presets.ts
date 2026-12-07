@@ -30,3 +30,44 @@ export function heightPresets(max: number): HeightPreset[] {
     { id: 'tray', label: 'Tray', walls: { front: flat(lo), right: flat(lo), back: flat(lo), left: flat(lo) } },
   ];
 }
+
+export type DesignPreset = { id: string; label: string; params: Partial<BoxParams> };
+
+/** Whole-design starting points. Missing fields fall back to defaults when loaded. */
+export const DESIGN_PRESETS: DesignPreset[] = [
+  { id: 'default', label: 'Plain box', params: {} },
+  {
+    id: 'scoop',
+    label: 'Scoop-front box',
+    params: {
+      width: 120,
+      depth: 80,
+      walls: { front: { mode: 'flat', height: 40 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 90 }, left: { mode: 'auto' } },
+      rim: { style: 'bead', size: 3.2 },
+      dividers: { x: { mode: 'count', count: 1 }, y: { mode: 'count', count: 0 }, thickness: 1.2, heightMode: 'follow', heightValue: 30, followOffset: 0 },
+    },
+  },
+  {
+    id: 'organiser',
+    label: 'Parts organiser (3×2)',
+    params: {
+      width: 150,
+      depth: 100,
+      cornerRadius: 6,
+      walls: { front: { mode: 'flat', height: 35 }, right: { mode: 'flat', height: 35 }, back: { mode: 'flat', height: 35 }, left: { mode: 'flat', height: 35 } },
+      rim: { style: 'rounded', size: 0.8 },
+      dividers: { x: { mode: 'count', count: 2 }, y: { mode: 'count', count: 1 }, thickness: 1.2, heightMode: 'percent', heightValue: 80, followOffset: 0 },
+    },
+  },
+  {
+    id: 'tray',
+    label: 'Low tray',
+    params: {
+      width: 160,
+      depth: 100,
+      cornerRadius: 12,
+      walls: { front: { mode: 'flat', height: 20 }, right: { mode: 'flat', height: 20 }, back: { mode: 'flat', height: 20 }, left: { mode: 'flat', height: 20 } },
+      rim: { style: 'rounded', size: 0.8 },
+    },
+  },
+];
