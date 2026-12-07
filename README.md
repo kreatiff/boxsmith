@@ -9,7 +9,7 @@ Boxsmith is a parametric box generator for 3D printing. Change a number, watch t
 Most box generators give you a rectangle with a height. Boxsmith lets every wall have its own.
 
 - **Scoop-front trays.** Tall back, short front, sides that slope between them. Drag a handle on the height chart, or pick a preset.
-- **Dividers that follow the walls.** Add them by count or drag them into place on a top-down map. Their tops follow the sloping wall line, or sit at a fixed height or a percentage of it.
+- **Dividers that follow the walls.** Add them by count or drag them into place on a top-down map. Their tops follow the sloping wall line, or sit at a fixed height or a percentage of it. Click a piece of a divider to remove it and merge the compartments either side (like colspan / rowspan in a table), or double-click a compartment to split just that one.
 - **Lids that actually fit.** Friction-fit or hinged (the hinge pivots on a piece of filament, so there's no printed pin). Add snap latches or magnet pockets. The lid prints upside-down beside the box, so no supports are needed.
 - **Stackable boxes.** A tongue-and-groove lip keeps identical boxes lined up, and lids fit those too.
 - **Rims that look finished.** Flat, rounded, chamfered or a rolled bead, plus a bottom chamfer to hide elephant's foot.
@@ -20,7 +20,7 @@ Most box generators give you a rectangle with a height. Boxsmith lets every wall
 | | |
 |---|---|
 | Walls | Flat, sloped or auto-blended heights per wall; linear, smooth or stepped corners |
-| Dividers | Count or drag-to-place, follow / fixed / percent height |
+| Dividers | Count or drag-to-place, follow / fixed / percent height, merged compartments and partial dividers |
 | Lids | Friction or hinged, snap latches, magnets, stacking-lip grooves |
 | Rims | Flat, rounded, chamfer, bead, stacking lip |
 | Export | Binary STL, or 3MF with box and lid as separate objects, centred on your bed |

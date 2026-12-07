@@ -44,7 +44,7 @@ export const DESIGN_PRESETS: DesignPreset[] = [
       depth: 80,
       walls: { front: { mode: 'flat', height: 40 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 90 }, left: { mode: 'auto' } },
       rim: { style: 'bead', size: 3.2, clearance: 0.2 },
-      dividers: { x: { mode: 'count', count: 1 }, y: { mode: 'count', count: 0 }, thickness: 1.2, heightMode: 'follow', heightValue: 30, followOffset: 0 },
+      dividers: { x: { mode: 'count', count: 1 }, y: { mode: 'count', count: 0 }, thickness: 1.2, heightMode: 'follow', heightValue: 30, followOffset: 0, removed: [] },
     },
   },
   {
@@ -56,7 +56,7 @@ export const DESIGN_PRESETS: DesignPreset[] = [
       cornerRadius: 6,
       walls: { front: { mode: 'flat', height: 35 }, right: { mode: 'flat', height: 35 }, back: { mode: 'flat', height: 35 }, left: { mode: 'flat', height: 35 } },
       rim: { style: 'rounded', size: 0.8, clearance: 0.2 },
-      dividers: { x: { mode: 'count', count: 2 }, y: { mode: 'count', count: 1 }, thickness: 1.2, heightMode: 'percent', heightValue: 80, followOffset: 0 },
+      dividers: { x: { mode: 'count', count: 2 }, y: { mode: 'count', count: 1 }, thickness: 1.2, heightMode: 'percent', heightValue: 80, followOffset: 0, removed: [] },
     },
   },
   {

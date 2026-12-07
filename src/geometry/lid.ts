@@ -1,5 +1,5 @@
 import type { Manifold, ManifoldToplevel } from 'manifold-3d/manifold.js';
-import { HINGE_GAP, LATCH, type Derived } from '../model/derive';
+import { HINGE_GAP, LATCH, dividerRuns, type Derived } from '../model/derive';
 import { dividerTops } from './dividers';
 import { ringPoints, type Footprint } from './path';
 
@@ -100,14 +100,22 @@ export function buildLidParts(m: ManifoldToplevel, fp: Footprint, d: Derived): L
         const keep = track(m.Manifold.cube([fp.halfW * 4, fp.halfD * 4, h * 4], true).translate([0, limit - fp.halfD * 2, 0]));
         rib = track(m.Manifold.intersection(rib, keep));
       }
-      const dv = d.dividers;
-      if ((dv.xs.length || dv.ys.length) && dividerTops(h, h, d)[0] > h - L.ribH - 0.01) {
-        // Dividers reach the rim: slot the rib wherever a divider passes under the lid.
-        const g = dv.thickness / 2 + L.clearance + 0.1;
+      const runs = dividerRuns(d);
+      if (runs.length && dividerTops(h, h, d)[0] > h - L.ribH - 0.01) {
+        // Dividers reach the rim: slot the rib wherever a divider (or a kept piece of one) passes under the lid.
+        const g = d.dividers.thickness / 2 + L.clearance + 0.1;
         const zc = h - L.ribH - 1;
-        const slot = (c: Manifold) => (rib = track(m.Manifold.difference(rib, track(c))));
-        for (const x of dv.xs) slot(m.Manifold.cube([2 * g, fp.halfD * 4, L.ribH + 2]).translate([x - g, -fp.halfD * 2, zc]));
-        for (const y of dv.ys) slot(m.Manifold.cube([fp.halfW * 4, 2 * g, L.ribH + 2]).translate([-fp.halfW * 2, y - g, zc]));
+        const slots = runs.map((r) => {
+          const far = 2 * (r.axis === 'x' ? fp.halfD : fp.halfW);
+          const a = r.fromWall ? -far : r.from - g;
+          const b = r.toWall ? far : r.to + g;
+          return track(
+            r.axis === 'x'
+              ? m.Manifold.cube([2 * g, b - a, L.ribH + 2]).translate([r.at - g, a, zc])
+              : m.Manifold.cube([b - a, 2 * g, L.ribH + 2]).translate([a, r.at - g, zc]),
+          );
+        });
+        rib = track(m.Manifold.difference(rib, track(m.Manifold.union(slots))));
       }
       if (L.magnet) {
         // Keep the rib clear of the magnet wedges inside the front wall.

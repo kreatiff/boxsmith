@@ -23,6 +23,14 @@ export const DividerSetSchema = z.discriminatedUnion('mode', [
 ]);
 export type DividerSet = z.infer<typeof DividerSetSchema>;
 
+/**
+ * One left-out piece of a divider: [axis, divider, piece]. The dividers crossing a divider cut it into pieces,
+ * counted from the front wall (X dividers) or the left wall (Y dividers); `divider` counts from the left / front.
+ * Leaving a piece out merges the two compartments either side of it, like colspan / rowspan in a table.
+ */
+export const RemovedPieceSchema = z.tuple([z.enum(['x', 'y']), z.number().int().min(0).max(19), z.number().int().min(0).max(20)]);
+export type RemovedPiece = z.infer<typeof RemovedPieceSchema>;
+
 export const DividersSchema = z.object({
   /** Dividers running front↔back, positioned along X (mm from the inner left wall in `positions` mode). */
   x: DividerSetSchema.default({ mode: 'count', count: 0 }),
@@ -34,6 +42,10 @@ export const DividersSchema = z.object({
   heightValue: z.number().min(1).max(500).default(30),
   /** mm below the wall line when following. */
   followOffset: z.number().min(0).max(100).default(0),
+  /** Divider pieces that are left out (see RemovedPieceSchema). Empty = a full grid. Malformed entries are skipped. */
+  removed: z
+    .preprocess((v) => (Array.isArray(v) ? v.filter((e) => RemovedPieceSchema.safeParse(e).success) : v), z.array(RemovedPieceSchema).max(840))
+    .default([]),
 });
 export type Dividers = z.infer<typeof DividersSchema>;
 

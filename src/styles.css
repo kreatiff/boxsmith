@@ -143,6 +143,10 @@ input[type='range'] { width: 100%; accent-color: var(--accent); margin: 0; }
 .map-hit-x { cursor: ew-resize; }
 .map-hit-y { cursor: ns-resize; }
 .map-hit:hover, .map-hit:focus-visible { stroke: rgb(217 98 43 / 0.18); }
+.map-hit.off:hover, .map-hit.off:focus-visible { stroke: rgb(217 98 43 / 0.1); }
+/* A removed divider piece: a dashed outline you can click to put back. */
+.map-ghost { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.6; pointer-events: none; }
+.map-reset { justify-self: start; }
 .map-label { font-size: 9px; fill: var(--muted); pointer-events: none; }
 
 /* Toolbar extras */

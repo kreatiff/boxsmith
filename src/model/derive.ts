@@ -1,4 +1,4 @@
-import { WALL_IDS, type BoxParams, type DividerSet, type WallHeight, type WallId } from './schema';
+import { WALL_IDS, type BoxParams, type DividerSet, type RemovedPiece, type WallHeight, type WallId } from './schema';
 
 export type Warning = { id: string; message: string };
 
@@ -24,6 +24,11 @@ export type Derived = {
     /** Absolute centre positions, origin at the box centre. */
     xs: number[];
     ys: number[];
+    /**
+     * Built pieces: on.x[i][c] is piece c of X divider i (c = 0 at the front wall, one piece per gap between
+     * the Y dividers); on.y[j][c] likewise for Y divider j (c = 0 at the left wall).
+     */
+    on: { x: boolean[][]; y: boolean[][] };
     thickness: number;
     heightMode: BoxParams['dividers']['heightMode'];
     heightValue: number;
@@ -235,6 +240,11 @@ function resolveRim(
   return { style: rim.style, size, clearance: c };
 }
 
+/** A resolved divider: centre offset from the inner start edge, and its index among the stored dividers (sorted). */
+export type ResolvedDivider = { pos: number; rank: number };
+
+const storedCount = (set: DividerSet) => (set.mode === 'count' ? set.count : set.positions.length);
+
 /** Resolve a divider set into sorted centre offsets (from the inner start edge), clamped inside the cavity. */
 export function resolveDividerSet(
   set: DividerSet,
@@ -242,7 +252,7 @@ export function resolveDividerSet(
   t: number,
   warn: (id: string, msg: string) => void,
   axis: string,
-): number[] {
+): ResolvedDivider[] {
   const raw =
     set.mode === 'count'
       ? Array.from({ length: set.count }, (_, i) => (inner * (i + 1)) / (set.count + 1))
@@ -255,20 +265,95 @@ export function resolveDividerSet(
     return [];
   }
   const sorted = raw.map((v) => Math.min(hi, Math.max(lo, v))).sort((a, b) => a - b);
-  const out: number[] = [];
-  for (const v of sorted) {
-    if (out.length && v - out[out.length - 1] < t + 0.4) {
+  const out: ResolvedDivider[] = [];
+  sorted.forEach((v, rank) => {
+    if (out.length && v - out[out.length - 1].pos < t + 0.4) {
       warn(`div-${axis}-merge`, `Two ${axis}-dividers were too close together; one was dropped.`);
-      continue;
+      return;
     }
-    out.push(v);
-  }
-  const edges = [0, ...out.flatMap((v) => [v - t / 2, v + t / 2]), inner];
+    out.push({ pos: v, rank });
+  });
+  const edges = [0, ...out.flatMap(({ pos: v }) => [v - t / 2, v + t / 2]), inner];
   for (let i = 0; i < edges.length; i += 2) {
     if (edges[i + 1] - edges[i] < 2) {
       warn(`div-${axis}-narrow`, `A compartment along ${axis} is narrower than 2 mm.`);
       break;
     }
+  }
+  return out;
+}
+
+/**
+ * Which pieces of each divider are built. A divider's pieces are the stretches between the dividers crossing it
+ * (piece 0 starts at the front / left wall). Stored pieces refer to the stored dividers; when two stored dividers
+ * collapse into one, a resolved piece is built unless every stored piece it covers was left out.
+ */
+function resolvePieces(
+  removed: RemovedPiece[],
+  axis: 'x' | 'y',
+  own: ResolvedDivider[],
+  cross: ResolvedDivider[],
+  crossStored: number,
+): boolean[][] {
+  const off = new Set(removed.filter(([a]) => a === axis).map(([, i, c]) => `${i}:${c}`));
+  return own.map(({ rank }) =>
+    Array.from({ length: cross.length + 1 }, (_, c) => {
+      const from = c === 0 ? 0 : cross[c - 1].rank + 1;
+      const to = c === cross.length ? crossStored : cross[c].rank;
+      for (let k = from; k <= to; k++) if (!off.has(`${rank}:${k}`)) return true;
+      return false;
+    }),
+  );
+}
+
+/** One continuous built stretch of a divider. */
+export type DividerRun = {
+  axis: 'x' | 'y';
+  /** Index of the divider among the resolved dividers on its axis. */
+  index: number;
+  /** Centre line: x for an X divider, y for a Y divider (origin at the box centre). */
+  at: number;
+  /** Extent along the divider (y for X dividers, x for Y). An end that meets a wall sits on the inner wall face. */
+  from: number;
+  to: number;
+  fromWall: boolean;
+  toWall: boolean;
+};
+
+/**
+ * The built stretches of every divider. Neighbouring kept pieces join into one run; an end at a crossing reaches
+ * across the crossing divider's thickness, so T- and L-joints are solid.
+ */
+export function dividerRuns(d: Pick<Derived, 'dividers' | 'innerW' | 'innerD'>): DividerRun[] {
+  const dv = d.dividers;
+  const t = dv.thickness;
+  const out: DividerRun[] = [];
+  for (const axis of ['x', 'y'] as const) {
+    const own = axis === 'x' ? dv.xs : dv.ys;
+    const cross = axis === 'x' ? dv.ys : dv.xs;
+    const half = (axis === 'x' ? d.innerD : d.innerW) / 2;
+    own.forEach((at, index) => {
+      const pieces = dv.on[axis][index];
+      let start = -1;
+      for (let c = 0; c <= pieces.length; c++) {
+        if (c < pieces.length && pieces[c]) {
+          if (start < 0) start = c;
+          continue;
+        }
+        if (start < 0) continue;
+        const last = c - 1;
+        out.push({
+          axis,
+          index,
+          at,
+          from: start === 0 ? -half : cross[start - 1] - t / 2,
+          to: last === cross.length ? half : cross[last] + t / 2,
+          fromWall: start === 0,
+          toWall: last === cross.length,
+        });
+        start = -1;
+      }
+    });
   }
   return out;
 }
@@ -362,15 +447,21 @@ export function derive(p: BoxParams): Derived {
   const innerD = outerD - 2 * wall;
   const dv = p.dividers;
   const dt = dv.thickness;
-  const xs = resolveDividerSet(dv.x, innerW, dt, warn, 'X').map((v) => v - innerW / 2);
-  const ys = resolveDividerSet(dv.y, innerD, dt, warn, 'Y').map((v) => v - innerD / 2);
+  const xr = resolveDividerSet(dv.x, innerW, dt, warn, 'X');
+  const yr = resolveDividerSet(dv.y, innerD, dt, warn, 'Y');
+  const xs = xr.map((v) => v.pos - innerW / 2);
+  const ys = yr.map((v) => v.pos - innerD / 2);
+  const on = {
+    x: resolvePieces(dv.removed, 'x', xr, yr, storedCount(dv.y)),
+    y: resolvePieces(dv.removed, 'y', yr, xr, storedCount(dv.x)),
+  };
 
   return {
     outerW,
     outerD,
     innerW,
     innerD,
-    dividers: { xs, ys, thickness: dt, heightMode: dv.heightMode, heightValue: dv.heightValue, followOffset: dv.followOffset },
+    dividers: { xs, ys, on, thickness: dt, heightMode: dv.heightMode, heightValue: dv.heightValue, followOffset: dv.followOffset },
     wall,
     floor,
     rOuter,

@@ -1,5 +1,5 @@
 import type { Manifold, ManifoldToplevel } from 'manifold-3d/manifold.js';
-import type { Derived } from '../model/derive';
+import { dividerRuns, type Derived } from '../model/derive';
 import { heightAt } from './heights';
 import { MIN_RADIUS, ringPoints, type Footprint } from './path';
 
@@ -56,7 +56,8 @@ export function dividerTops(hStart: number, hEnd: number, d: Derived): [number, 
  */
 export function buildDividers(m: ManifoldToplevel, fp: Footprint, d: Derived): Manifold | null {
   const dv = d.dividers;
-  if (!dv.xs.length && !dv.ys.length) return null;
+  const runs = dividerRuns(d);
+  if (!runs.length) return null;
 
   const owned: Manifold[] = [];
   const track = <T extends Manifold>(x: T) => (owned.push(x), x);
@@ -65,21 +66,22 @@ export function buildDividers(m: ManifoldToplevel, fp: Footprint, d: Derived): M
     const t = dv.thickness;
 
     /**
-     * A slab of thickness t. Its top runs from `ha` to `hb` between the inner wall faces (±inner) and stays
-     * level through the wall overlap (out to ±half), so it never rises above the wall it joins.
+     * A slab of thickness t covering [s0, s1] along the divider. Its top follows the line from `ha` to `hb`
+     * between the inner wall faces (±inner) and stays level through the wall overlap, so it never rises above
+     * the wall it joins. A partial run keeps the same top line as the full divider would have.
      */
-    const slab = (half: number, inner: number, ha: number, hb: number): Manifold => {
+    const slab = (s0: number, s1: number, inner: number, ha: number, hb: number): Manifold => {
       const [ta, tb] = dividerTops(ha, hb, d);
-      const cs = m.CrossSection.ofPolygons([
-        [
-          [-half, zb],
-          [half, zb],
-          [half, tb],
-          [inner, tb],
-          [-inner, ta],
-          [-half, ta],
-        ],
-      ]);
+      const top = (s: number) => (s <= -inner ? ta : s >= inner ? tb : ta + ((s + inner) / (2 * inner)) * (tb - ta));
+      const pts: [number, number][] = [
+        [s0, zb],
+        [s1, zb],
+        [s1, top(s1)],
+      ];
+      if (s0 < inner && inner < s1) pts.push([inner, tb]);
+      if (s0 < -inner && -inner < s1) pts.push([-inner, ta]);
+      pts.push([s0, top(s0)]);
+      const cs = m.CrossSection.ofPolygons([pts]);
       try {
         return track(m.Manifold.extrude(cs, t)); // local (s, z, thickness)
       } finally {
@@ -95,18 +97,23 @@ export function buildDividers(m: ManifoldToplevel, fp: Footprint, d: Derived): M
       radius: Math.max(MIN_RADIUS, fp.radius - d.wall),
     };
     const parts: Manifold[] = [];
-    for (const x of dv.xs) {
-      const hA = heightAt(pAtX(x, inFp, false), d);
-      const hB = heightAt(pAtX(x, inFp, true), d);
-      // rotateX(90): (s, z, t) → (s, -t, z); rotateZ(90): → (t, s, z). Thickness ends up along +X.
-      const s = track(slab(fp.halfD, d.innerD / 2, hA, hB).rotate([90, 0, 90]));
-      parts.push(track(s.translate([x - t / 2, 0, 0])));
-    }
-    for (const y of dv.ys) {
-      const hA = heightAt(pAtY(y, inFp, true), d);
-      const hB = heightAt(pAtY(y, inFp, false), d);
-      const s = track(slab(fp.halfW, d.innerW / 2, hA, hB).rotate([90, 0, 0])); // thickness ends up along -Y
-      parts.push(track(s.translate([0, y + t / 2, 0])));
+    for (const r of runs) {
+      // Ends that meet a wall run on into it (the cavity prism below trims them to a small overlap).
+      const half = r.axis === 'x' ? fp.halfD : fp.halfW;
+      const s0 = r.fromWall ? -half : r.from;
+      const s1 = r.toWall ? half : r.to;
+      if (r.axis === 'x') {
+        const hA = heightAt(pAtX(r.at, inFp, false), d);
+        const hB = heightAt(pAtX(r.at, inFp, true), d);
+        // rotateX(90): (s, z, t) → (s, -t, z); rotateZ(90): → (t, s, z). Thickness ends up along +X.
+        const s = track(slab(s0, s1, d.innerD / 2, hA, hB).rotate([90, 0, 90]));
+        parts.push(track(s.translate([r.at - t / 2, 0, 0])));
+      } else {
+        const hA = heightAt(pAtY(r.at, inFp, true), d);
+        const hB = heightAt(pAtY(r.at, inFp, false), d);
+        const s = track(slab(s0, s1, d.innerW / 2, hA, hB).rotate([90, 0, 0])); // thickness ends up along -Y
+        parts.push(track(s.translate([0, r.at + t / 2, 0])));
+      }
     }
 
     const all = track(m.Manifold.union(parts));

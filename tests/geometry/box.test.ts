@@ -241,6 +241,48 @@ describe('dividers (phase 3)', () => {
     expect(pAtY(25, fp, false)).toBeLessThan(4);
   });
 
+  it('leaving out a piece removes exactly that stretch of divider', () => {
+    const grid = div({ x: { mode: 'count', count: 1 }, y: { mode: 'count', count: 1 }, thickness: 2, heightMode: 'fixed', heightValue: 30 });
+    const full = buildBox(m, make({ ...sharp, walls: flat(40), dividers: grid }));
+    const part = buildBox(m, make({ ...sharp, walls: flat(40), dividers: { ...grid, removed: [['x', 0, 1]] } }));
+    expect(part.stats.genus).toBe(0);
+    // X divider at x = 0, back piece from the Y divider's back face (y = 1) to the back wall (y = 28); floor top at 2.
+    expect(full.stats.volume - part.stats.volume).toBeCloseTo(27 * 2 * 28, 0);
+    // Removing every piece is the same as having no divider on that axis.
+    const gone = buildBox(m, make({ ...sharp, walls: flat(40), dividers: { ...grid, removed: [['x', 0, 0], ['x', 0, 1]] } }));
+    const onlyY = buildBox(m, make({ ...sharp, walls: flat(40), dividers: { ...grid, x: { mode: 'count', count: 0 } } }));
+    expect(gone.stats.volume).toBeCloseTo(onlyY.stats.volume, 1);
+  });
+
+  it('partial dividers keep the full divider’s top line in follow mode', () => {
+    const p = make({
+      ...sharp,
+      walls: { front: { mode: 'flat', height: 30 }, right: { mode: 'auto' }, back: { mode: 'flat', height: 90 }, left: { mode: 'auto' } },
+      dividers: div({ x: { mode: 'count', count: 1 }, y: { mode: 'count', count: 1 }, thickness: 2, removed: [['x', 0, 0]] }),
+    });
+    const r = buildBox(m, p);
+    expect(r.stats.genus).toBe(0);
+    const box = m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: r.positions, triVerts: r.indices }));
+    const col = m.Manifold.cube([0.05, 0.05, 1000]).translate([-0.025, 14 - 0.025, -1]);
+    const top = m.Manifold.intersection(box, col).boundingBox().max[2];
+    // Top line runs from 30 (front inner face, y = −28) to 90 (back, y = 28); at y = 14 that is 75.
+    expect(top).toBeCloseTo(75, 0);
+    const front = m.Manifold.intersection(box, m.Manifold.cube([0.05, 0.05, 1000]).translate([-0.025, -14 - 0.025, -1]));
+    expect(front.boundingBox().max[2]).toBeLessThan(10); // front piece removed: only floor there
+  });
+
+  it('L-joints, T-joints and free-standing ends stay one solid', () => {
+    for (const removed of [
+      [['x', 0, 1], ['y', 0, 0]], // L corner in the middle
+      [['x', 0, 1]], // T into the Y divider
+      [['x', 0, 1], ['y', 0, 0], ['y', 0, 1]], // X front piece stands alone, ends mid-box
+      [['x', 0, 0], ['x', 1, 2], ['y', 0, 1], ['y', 1, 0], ['y', 1, 2]],
+    ] as BoxParams['dividers']['removed'][]) {
+      const r = buildBox(m, make({ dividers: div({ x: { mode: 'count', count: 2 }, y: { mode: 'count', count: 2 }, removed }) }));
+      expect(r.stats.genus, JSON.stringify(removed)).toBe(0);
+    }
+  });
+
   it('random dividers on random boxes stay manifold', () => {
     let seed = 99;
     const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -260,6 +302,10 @@ describe('dividers (phase 3)', () => {
           heightValue: range(10, 100),
           thickness: range(0.6, 3),
           followOffset: range(0, 5),
+          // Leave out random pieces (indices past the grid are ignored).
+          removed: Array.from({ length: 16 }, (_, k) => [rnd() < 0.5 ? 'x' : 'y', k % 4, Math.floor(k / 4)] as const)
+            .filter(() => rnd() < 0.35)
+            .map(([a, i, c]) => [a, i, c] as ['x' | 'y', number, number]),
         }),
       });
       const r = buildBox(m, p, rnd() < 0.5 ? 'preview' : 'full');
@@ -792,16 +838,20 @@ describe('review fixes', () => {
   const fl = (height: number) => ({ mode: 'flat' as const, height });
 
   it('lids clear follow-height dividers (rib is slotted)', () => {
+    const partial: BoxParams['dividers']['removed'] = [['x', 0, 1], ['y', 0, 0], ['x', 1, 0]];
     for (const mode of ['friction', 'hinged'] as const) {
-      const p = make({
-        ...lidBase,
-        lid: { ...DEFAULT_PARAMS.lid, mode },
-        dividers: { ...DEFAULT_PARAMS.dividers, x: { mode: 'count', count: 2 }, y: { mode: 'count', count: 1 } },
-      });
-      const r = buildBox(m, p);
-      const lid = closedLid(r);
-      expect(lid.decompose().length, mode).toBe(1);
-      expect(m.Manifold.intersection(toM(r.positions, r.indices), lid).volume(), mode).toBeLessThan(0.5);
+      for (const removed of [[], partial]) {
+        const p = make({
+          ...lidBase,
+          lid: { ...DEFAULT_PARAMS.lid, mode },
+          dividers: { ...DEFAULT_PARAMS.dividers, x: { mode: 'count', count: 2 }, y: { mode: 'count', count: 1 }, removed },
+        });
+        const r = buildBox(m, p);
+        const lid = closedLid(r);
+        const label = `${mode} ${JSON.stringify(removed)}`;
+        expect(lid.decompose().length, label).toBe(1);
+        expect(m.Manifold.intersection(toM(r.positions, r.indices), lid).volume(), label).toBeLessThan(0.5);
+      }
     }
   });
 
