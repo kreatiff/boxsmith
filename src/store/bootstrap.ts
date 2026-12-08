@@ -1,7 +1,9 @@
 // Decides what the app opens with. Imported once from main.tsx, before the first render. Exports nothing on purpose:
 // importing this module runs the start-up code below.
+import { shouldInitAtStartup } from '../cloud/supabase';
 import { projectFromHash } from '../model/urlState';
 import { PROJECT_BACKUP_KEY } from './storageKeys';
+import { useAuthStore } from './useAuthStore';
 import { useProjectStore } from './useProjectStore';
 
 const shared = typeof location !== 'undefined' ? projectFromHash(location.hash) : null;
@@ -21,4 +23,8 @@ if (shared) {
   useProjectStore.setState({ openedFromLink: true });
   // The link has been used; drop it so a reload keeps the autosave instead of opening the link again.
   history.replaceState(null, '', location.pathname + location.search);
+}
+
+if (shouldInitAtStartup()) {
+  void useAuthStore.getState().init();
 }
