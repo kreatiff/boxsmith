@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { CLOUD_ENABLED } from '../../cloud/auth';
+import { downloadAllProjects } from '../../cloud/exportAll';
 import { closeSignIn, useSyncStore } from '../../cloud/sync';
 import { useAuthStore } from '../../store/useAuthStore';
+import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { NewPasswordDialog } from './NewPasswordDialog';
 import { ProjectsDialog } from './ProjectsDialog';
 import { SignInDialog } from './SignInDialog';
@@ -27,6 +29,9 @@ export function AccountMenu() {
   const [signInOpen, setSignInOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -97,6 +102,21 @@ export function AccountMenu() {
               <button
                 type="button"
                 role="menuitem"
+                disabled={exporting}
+                onClick={() => {
+                  setMenuOpen(false);
+                  setExportError(null);
+                  setExporting(true);
+                  void downloadAllProjects()
+                    .catch((e) => setExportError(e instanceof Error ? e.message : 'Could not export projects'))
+                    .finally(() => setExporting(false));
+                }}
+              >
+                {exporting ? 'Exporting projects…' : 'Download all projects'}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
                 onClick={() => {
                   setMenuOpen(false);
                   setChangePasswordOpen(true);
@@ -114,6 +134,17 @@ export function AccountMenu() {
               >
                 Sign out
               </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="chip-menu-danger"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setDeleteOpen(true);
+                }}
+              >
+                Delete account
+              </button>
             </div>
           )}
         </div>
@@ -125,6 +156,12 @@ export function AccountMenu() {
 
       <SignInDialog open={signInOpen || signInRequest !== null} message={signInRequest?.message} onClose={closeSignInDialog} />
       <ProjectsDialog open={projectsOpen} onClose={() => setProjectsOpen(false)} />
+      <DeleteAccountDialog open={deleteOpen} onClose={() => setDeleteOpen(false)} />
+      {exportError && (
+        <div className="auth-error" role="alert">
+          <span>{exportError}</span>
+        </div>
+      )}
       <NewPasswordDialog
         open={recovering || changePasswordOpen}
         mode={recovering ? 'recover' : 'change'}

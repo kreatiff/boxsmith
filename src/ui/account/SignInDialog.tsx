@@ -11,6 +11,7 @@ export function SignInDialog({ open, onClose, message }: { open: boolean; onClos
   const status = useAuthStore((s) => s.status);
   const googleEnabled = useAuthStore((s) => s.googleEnabled);
   const emailEnabled = useAuthStore((s) => s.emailEnabled);
+  const signUpEnabled = useAuthStore((s) => s.signUpEnabled);
   const turnstileSiteKey = useAuthStore((s) => s.turnstileSiteKey);
   const loadCapabilities = useAuthStore((s) => s.loadCapabilities);
   const signInWithGoogle = useAuthStore((s) => s.signInWithGoogle);
@@ -305,10 +306,15 @@ export function SignInDialog({ open, onClose, message }: { open: boolean; onClos
                       Forgot password?
                     </button>
                   )}
-                  <button type="button" className="auth-link" onClick={() => switchView('signup')}>
-                    Create account
-                  </button>
+                  {signUpEnabled && (
+                    <button type="button" className="auth-link" onClick={() => switchView('signup')}>
+                      Create account
+                    </button>
+                  )}
                 </>
+              )}
+              {view === 'signin' && !signUpEnabled && !googleEnabled && (
+                <p className="auth-hint">New email sign-ups are temporarily unavailable while email delivery is unconfigured.</p>
               )}
               {view === 'signup' && (
                 <button type="button" className="auth-link" onClick={() => switchView('signin')}>

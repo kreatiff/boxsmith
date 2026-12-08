@@ -707,6 +707,35 @@ input[type='range']:focus-visible { outline-offset: 2px; border-radius: 4px; }
 .auth-success { display: grid; gap: 12px; }
 .auth-success p { margin: 0; font-size: 14px; line-height: 1.45; }
 .auth-submit { width: 100%; padding: 9px 14px; }
+.auth-warning-copy { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.auth-export-btn {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+  padding: 8px 12px;
+}
+.auth-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text);
+  cursor: pointer;
+}
+.auth-check input {
+  width: auto;
+  margin-top: 2px;
+  accent-color: var(--error);
+}
+.auth-danger {
+  background: var(--error);
+  border-color: var(--error);
+  color: #fff;
+  font-weight: 650;
+  border-radius: var(--radius);
+}
+.auth-danger:hover:not(:disabled) { filter: brightness(1.1); }
+.auth-danger:disabled { opacity: 0.45; cursor: not-allowed; }
 .auth-links {
   display: flex;
   flex-wrap: wrap;

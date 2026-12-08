@@ -8,6 +8,7 @@ import {
   setSharing,
   type CloudSummary,
 } from '../../cloud/projects';
+import { downloadAllProjects } from '../../cloud/exportAll';
 import { readThreeMfDesign } from '../../export/threemf';
 import { cutName, isNewerFormat, parseProject, PROJECT_NAME_MAX, projectFromParams } from '../../model/project';
 import { DEFAULT_PARAMS } from '../../model/schema';
@@ -46,6 +47,7 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [exportingAll, setExportingAll] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +76,7 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
   useEffect(() => {
     if (!open) {
       setRenamingId(null);
+      setExportingAll(false);
       setNotice(null);
       setError(null);
       return;
@@ -256,6 +259,19 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
     }
   };
 
+  const handleDownloadAll = async () => {
+    setExportingAll(true);
+    setError(null);
+    try {
+      const { count } = await downloadAllProjects();
+      if (count > 0) say(`Downloaded ${count} project${count === 1 ? '' : 's'} (.zip)`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not download all projects');
+    } finally {
+      setExportingAll(false);
+    }
+  };
+
   const handleDelete = async (item: CloudSummary) => {
     if (!confirm(`Delete "${item.name}"? This cannot be undone.`)) return;
     setBusyId(item.id);
@@ -296,6 +312,16 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
                 e.target.value = '';
               }}
             />
+            {items.length > 0 && (
+              <button
+                type="button"
+                className="ghost"
+                disabled={creating || exportingAll}
+                onClick={() => void handleDownloadAll()}
+              >
+                {exportingAll ? 'Exporting…' : 'Download all (.zip)'}
+              </button>
+            )}
             <button type="button" className="primary" disabled={creating} onClick={() => void handleNewProject()}>
               New project
             </button>

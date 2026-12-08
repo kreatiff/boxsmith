@@ -270,4 +270,18 @@ describe('auth email without RESEND_API_KEY', () => {
     await sendAuthEmail(env, msg, { localDev: true });
     expect(consoleCapture.info).toHaveBeenCalledOnce();
   });
+
+  it('hides email sign-up in capabilities and returns 503 EMAIL_NOT_CONFIGURED on prod without Resend when verification is on', async () => {
+    const { env } = makeEnv({ REQUIRE_EMAIL_VERIFICATION: undefined });
+    const caps = await call(env, '/api/auth/capabilities');
+    expect(caps.status).toBe(200);
+    expect(await caps.json()).toMatchObject({ email: false, signUp: false });
+
+    const signUpRes = await call(env, '/api/auth/sign-up/email', {
+      body: { email: 'newuser@example.test', password: 'Boxsmith1234', name: 'New User' },
+      ip: '203.0.113.50',
+    });
+    expect(signUpRes.status).toBe(503);
+    expect(await signUpRes.json()).toMatchObject({ code: 'EMAIL_NOT_CONFIGURED' });
+  });
 });

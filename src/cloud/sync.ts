@@ -3,7 +3,7 @@ import { PROJECT_NAME_MAX, cutName, isBlankProject, projectFromParams, type Proj
 import { DEFAULT_PARAMS } from '../model/schema';
 import { currentRoute, navigate, onRouteChange, routePath } from '../router';
 import { PROJECT_AUTOSAVE_KEY, PROJECT_BACKUP_KEY, cloudProjectKey } from '../store/storageKeys';
-import { setAuthReturnPath, setBeforeSignOut, useAuthStore, type AuthStatus } from '../store/useAuthStore';
+import { setAfterAccountDelete, setAuthReturnPath, setBeforeSignOut, useAuthStore, type AuthStatus } from '../store/useAuthStore';
 import { useBoxStore } from '../store/useBoxStore';
 import {
   autosaveFailed,
@@ -593,6 +593,13 @@ export function startCloudSync(): void {
   });
   onRouteChange(reconcile);
   setBeforeSignOut(beforeSignOut);
+  setAfterAccountDelete(() => {
+    leaveCloud();
+    closeSignIn();
+    useSyncStore.setState({ offerSave: false });
+    if (currentRoute().kind === 'cloud') navigate('/');
+    dropCloudCopies(() => true);
+  });
   window.addEventListener('beforeunload', onBeforeUnload);
   reconcile();
 }

@@ -22,6 +22,11 @@ function emailEnabled(env: WorkerEnv, requestUrl: string): boolean {
   return Boolean(env.RESEND_API_KEY) || isLocalDev(resolveBaseURL(env, requestUrl));
 }
 
+/** Email/password sign-up requires either working email delivery or explicit verification-off (dev/tests). */
+function signUpEnabled(env: WorkerEnv, requestUrl: string): boolean {
+  return emailEnabled(env, requestUrl) || env.REQUIRE_EMAIL_VERIFICATION === 'false';
+}
+
 async function checkPasswordBody(request: Request): Promise<Response | null> {
   try {
     const raw = (await request.clone().json()) as { password?: unknown; newPassword?: unknown };
@@ -61,6 +66,7 @@ export default {
         google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
         turnstileSiteKey: env.TURNSTILE_SITE_KEY || null,
         email: emailEnabled(env, request.url),
+        signUp: signUpEnabled(env, request.url),
       });
     }
 
@@ -76,6 +82,9 @@ export default {
       }
       // Same answer for every address, before any lookup, so it says nothing about which accounts exist.
       if (request.method === 'POST' && EMAIL_PATHS.has(pathname) && !emailEnabled(env, request.url)) {
+        return apiError(503, 'EMAIL_NOT_CONFIGURED', 'Email delivery is not configured');
+      }
+      if (request.method === 'POST' && pathname === '/api/auth/sign-up/email' && !signUpEnabled(env, request.url)) {
         return apiError(503, 'EMAIL_NOT_CONFIGURED', 'Email delivery is not configured');
       }
       if (request.method === 'POST' && PASSWORD_GUARDED_PATHS.has(pathname)) {

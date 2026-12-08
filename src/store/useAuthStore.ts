@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import {
   changePassword,
+  deleteAccount as apiDeleteAccount,
   getCapabilities,
   getSession,
   requestPasswordReset,
@@ -61,6 +62,13 @@ export function mapAuthError(err: AuthErrorLike): Exclude<AuthResult, { ok: true
     case 'INVALID_TOKEN':
     case 'TOKEN_EXPIRED':
       return { ok: false, code, message: 'That reset link has expired. Request a new one' };
+    case 'SESSION_EXPIRED':
+    case 'FRESH_SESSION_REQUIRED':
+      return {
+        ok: false,
+        code,
+        message: 'Please sign out and sign back in, or enter your password, before deleting your account',
+      };
     case 'AUTH_NOT_CONFIGURED':
       return { ok: false, code, message: 'Accounts are not configured on this server yet' };
     case 'EMAIL_NOT_CONFIGURED':
@@ -108,6 +116,8 @@ type AuthStore = {
   googleEnabled: boolean;
   /** False when the server cannot send email: the sign-in dialog hides magic links and password resets. */
   emailEnabled: boolean;
+  /** False when sign-up would dead-end because email verification is required without email delivery. */
+  signUpEnabled: boolean;
   turnstileSiteKey: string | null;
   init: () => Promise<void>;
   /**
@@ -124,6 +134,8 @@ type AuthStore = {
   sendPasswordReset: (email: string, captchaToken?: string) => Promise<AuthResult>;
   resetPasswordWithToken: (newPassword: string) => Promise<AuthResult>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<AuthResult>;
+  /** Permanently deletes the signed-in account and runs the after-delete cleanup hook on success. */
+  deleteAccount: (password?: string) => Promise<AuthResult>;
   /** Signs out, after the before-sign-out hook (see setBeforeSignOut) agrees. */
   signOut: () => Promise<void>;
   /** The server no longer knows this session (a 401): show the user as signed out, without the sign-out steps. */
@@ -178,6 +190,12 @@ export function setBeforeSignOut(fn: (() => Promise<boolean>) | null): void {
   beforeSignOut = fn;
 }
 
+/** Runs immediately after account deletion succeeds so cloud sync leaves the active cloud route and drops local copies. */
+let afterAccountDelete: (() => void) | null = null;
+export function setAfterAccountDelete(fn: (() => void) | null): void {
+  afterAccountDelete = fn;
+}
+
 function callbackUrl(extraQuery = 'auth=1'): string {
   const qs = extraQuery ? `?${extraQuery}` : '';
   return `${location.origin}${returnPath ?? location.pathname}${qs}`;
@@ -199,6 +217,7 @@ export const useAuthStore = create<AuthStore>()((set, get) => {
     resetToken: null,
     googleEnabled: true,
     emailEnabled: true,
+    signUpEnabled: true,
     turnstileSiteKey: TURNSTILE_SITE_KEY,
 
     init: () => {
@@ -246,6 +265,7 @@ export const useAuthStore = create<AuthStore>()((set, get) => {
             googleEnabled: res.data.google,
             // Servers from before the flag existed always tried to send.
             emailEnabled: res.data.email !== false,
+            signUpEnabled: res.data.signUp !== false,
             turnstileSiteKey: res.data.turnstileSiteKey || TURNSTILE_SITE_KEY,
           });
         }
@@ -308,6 +328,14 @@ export const useAuthStore = create<AuthStore>()((set, get) => {
       return res.ok ? { ok: true } : mapAuthError(res);
     },
 
+    deleteAccount: async (password) => {
+      const res = await apiDeleteAccount(password);
+      if (!res.ok) return mapAuthError(res);
+      afterAccountDelete?.();
+      known(null);
+      return { ok: true };
+    },
+
     signOut: async () => {
       if (beforeSignOut && !(await beforeSignOut())) return;
       await apiSignOut();
@@ -326,12 +354,14 @@ export function resetAuthStoreForTests(): void {
   checkAttempts = 0;
   returnPath = null;
   beforeSignOut = null;
+  afterAccountDelete = null;
   useAuthStore.setState({
     user: null,
     status: shouldInitAtStartup() ? 'unknown' : 'signed-out',
     resetToken: null,
     googleEnabled: true,
     emailEnabled: true,
+    signUpEnabled: true,
     turnstileSiteKey: TURNSTILE_SITE_KEY,
   });
 }

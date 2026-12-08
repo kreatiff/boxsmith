@@ -15,6 +15,7 @@ const mockApi = vi.hoisted(() => ({
   requestPasswordReset: vi.fn(async () => ({ ok: true as const, data: { status: true } })),
   resetPassword: vi.fn(async () => ({ ok: true as const, data: { status: true } })),
   changePassword: vi.fn(async () => ({ ok: true as const, data: {} })),
+  deleteAccount: vi.fn(async () => ({ ok: true as const, data: { success: true } })),
   signOut: vi.fn(async () => ({ ok: true as const, data: { success: true } })),
   setAuthHint: vi.fn(),
   shouldInitAtStartup: vi.fn(() => false),
@@ -27,7 +28,13 @@ vi.mock('../../src/cloud/auth', () => ({
   ...mockApi,
 }));
 
-import { mapAuthError, resetAuthStoreForTests, stripAuthParamsFromUrl, useAuthStore } from '../../src/store/useAuthStore';
+import {
+  mapAuthError,
+  resetAuthStoreForTests,
+  setAfterAccountDelete,
+  stripAuthParamsFromUrl,
+  useAuthStore,
+} from '../../src/store/useAuthStore';
 
 function stubBrowserUrl(href: string) {
   const url = new URL(href);
@@ -376,5 +383,43 @@ describe('when the session cannot be checked', () => {
     expect(useAuthStore.getState().status).toBe('signed-in');
     await vi.advanceTimersByTimeAsync(120_000);
     expect(mockApi.getSession).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('sign-up capability and account deletion', () => {
+  const user: AuthUser = { id: 'u1', email: 'maker@example.test', name: 'Maker' };
+
+  it('tracks signUpEnabled from capabilities', async () => {
+    mockApi.getCapabilities.mockResolvedValueOnce({
+      ok: true as const,
+      data: { enabled: true, google: false, turnstileSiteKey: null, email: false, signUp: false },
+    });
+    await useAuthStore.getState().loadCapabilities();
+    expect(useAuthStore.getState().emailEnabled).toBe(false);
+    expect(useAuthStore.getState().signUpEnabled).toBe(false);
+  });
+
+  it('keeps auth state when deleteAccount fails and clears it plus runs cleanup hook on success', async () => {
+    const cleanup = vi.fn();
+    setAfterAccountDelete(cleanup);
+    await useAuthStore.getState().signInWithPassword(user.email, 'Boxsmith1234');
+    expect(useAuthStore.getState().status).toBe('signed-in');
+
+    mockApi.deleteAccount.mockResolvedValueOnce({ ok: false, status: 400, code: 'FRESH_SESSION_REQUIRED' } as never);
+    const failed = await useAuthStore.getState().deleteAccount();
+    expect(failed).toEqual({
+      ok: false,
+      code: 'FRESH_SESSION_REQUIRED',
+      message: 'Please sign out and sign back in, or enter your password, before deleting your account',
+    });
+    expect(cleanup).not.toHaveBeenCalled();
+    expect(useAuthStore.getState().status).toBe('signed-in');
+
+    const ok = await useAuthStore.getState().deleteAccount('Boxsmith1234');
+    expect(ok).toEqual({ ok: true });
+    expect(mockApi.deleteAccount).toHaveBeenLastCalledWith('Boxsmith1234');
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(useAuthStore.getState().status).toBe('signed-out');
+    expect(useAuthStore.getState().user).toBeNull();
   });
 });

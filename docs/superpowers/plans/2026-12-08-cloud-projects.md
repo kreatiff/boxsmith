@@ -1062,7 +1062,7 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 ## Implementation log (2026-12-08 – 2026-12-09)
 
 - **Branch:** `projects-phase-1`
-- **Status:** Phase 1 complete · Phase 2 complete · Phase 3 in progress (Task 3.0 hardening added after reviewing Phase 2)
+- **Status:** Phase 1 complete · Phase 2 complete · Phase 3 complete (Tasks 3.0–3.5)
 
 ### Phase 1 completed (`5aa4e74`..`0dc9d76`)
 - `src/model/project.ts` & `tests/model/project.test.ts`: Zod `ProjectSchema` (`PROJECT_FORMAT = 2`, `MAX_BOXES = 50`), `parseProject` wrapping bare params and format-1 3MF `design.json`, `isNewerFormat` guard, control-char/lone-surrogate stripping in `cutName`.
@@ -1076,6 +1076,12 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 - **D1 & Wrangler (`d6bce58`, `1d66b33`):** Uninstalled `@supabase/supabase-js`, installed `better-auth` (`^1.7.30`), removed temporary `supabase/` scaffolding, created D1 database `boxsmith` in Oceania (`oc`, ID `26cf7c2a-84ae-42a5-8b5e-ea33b4cc42fc`), added `migrations/0001_init.sql` (Better Auth `user`, `session`, `account`, `verification` tables + `projects` table + `projects_limit` 500-per-user trigger) and applied it both **locally** and **remotely**, generated `worker-configuration.d.ts`, and configured `wrangler.jsonc` (`compatibility_date: "2026-12-08"`, `nodejs_compat`, `assets.run_worker_first: ["/api/*"]`, `observability`).
 - **Worker API (`ecb61f3`):** Added `worker/index.ts`, `worker/auth.ts`, `worker/email.ts`, `worker/env.ts`, `worker/tsconfig.json`, Vite `/api` proxy (`vite.config.ts`), `dev:api`/`cf-typegen`/dual `typecheck` scripts (`package.json`), gitignored `.dev.vars`, and `tests/worker/auth.test.ts`. Supports email + password (10+ chars, letters + digits), email verification, magic link, password reset, Google OAuth (when configured), Cloudflare Turnstile (`x-captcha-response`), `deleteUser`, and Resend email delivery (logging structured dev emails locally when `RESEND_API_KEY` is unset).
 - **Client Auth & UI (`4a635ef`):** Added zero-dependency `src/cloud/auth.ts`, `src/store/useAuthStore.ts`, `src/store/bootstrap.ts` startup check (`boxsmith:auth:hint` so signed-out visitors make 0 `/api/auth/*` calls on load), `src/ui/account/{AccountMenu,SignInDialog,NewPasswordDialog,TurnstileWidget}.tsx`, `.env.production` (`VITE_CLOUD_ENABLED=true`), and `tests/store/auth.test.ts`.
+
+### Phase 3 completed (`8bc2944`, `99aa59d`..HEAD)
+- **Task 3.0 Hardening (`8bc2944` & `99aa59d`):** Added worker rate-limit persistence (`migrations/0002_rate_limit.sql`), Turnstile & trusted-origin enforcement, email fail-closed guards outside local dev, `worker/projects.ts` D1 project CRUD/sharing routes with owner isolation & 500-project trigger, and client `src/cloud/projects.ts` + `src/cloud/autosave.ts` + `src/cloud/sync.ts`. Audited Task 3.2 in `99aa59d`, removed scratch test file, refreshed auth session on 404 / before `saveMineAsCopy`, and prevented double-save flush retries while offline.
+- **Task 3.3 My projects dialog & SVG footprints (`3aec179`):** Extended `listProjects` with `firstBoxParams` for inline SVG box footprint thumbnails (`src/model/footprint.ts`, `src/ui/project/FootprintThumb.tsx`), and added `src/ui/account/ProjectsDialog.tsx` with New project, `.json`/`.3mf` Import, Open, inline Rename, Duplicate, Share / Copy link / Stop sharing, and Delete.
+- **Task 3.4 Read-only shared view (`5c349d7`):** Added `/s/<shareId>` loading and `"This project is no longer shared."` 404 gate in `src/cloud/sync.ts`, disabled editing controls & undo shortcuts while viewing a shared link (`Panel.tsx`, `Toolbar.tsx`, `App.tsx`), added `.shared-banner` in `ProjectBar.tsx` with **Make a copy** (creates a cloud project when signed in or backs up local state and opens locally when signed out) and **Local**.
+- **Task 3.5 Account deletion, export-all zip & privacy (`HEAD`):** Added `signUp` capability & `503 EMAIL_NOT_CONFIGURED` guard when email verification is enabled without email delivery (`worker/index.ts`, `SignInDialog.tsx`), `src/cloud/exportAll.ts` (`Download all projects` `.zip` in `ProjectsDialog`, `AccountMenu`, and `DeleteAccountDialog`), `DeleteAccountDialog` + `setAfterAccountDelete` cleanup hook (`useAuthStore.ts`, `sync.ts`), and updated `README.md` privacy/workflow copy.
 
 ### Verification run so far
 - `npm test`: **10 test files, 190 tests passed** (includes `tests/model/project.test.ts`, `tests/store/project.test.ts`, `tests/export/download.test.ts`, `tests/worker/auth.test.ts`, `tests/store/auth.test.ts`, and geometry/3MF suites).
@@ -1100,7 +1106,7 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 
 - [x] Phase 1 ships on its own; nobody needs an account. Old `#p=` links, old `.json` saves and old 3MFs all still open (covered by tests).
 - [x] The cloud UI is hidden unless `VITE_CLOUD_ENABLED=true` is set, so forks and local builds behave as before.
-- [ ] Worker auth & owner-isolation tests pass before enabling `VITE_CLOUD_ENABLED=true` in `.env.production`.
+- [x] Worker auth & owner-isolation tests pass before enabling `VITE_CLOUD_ENABLED=true` in `.env.production`.
 - [x] Signed-out visitors make zero `/api/auth/*` calls on page load (check the network panel on a fresh profile).
 - [ ] Production auth redirects work on `boxsmith.1pod.top` and on `localhost:5173`.
 - [ ] Set Wrangler secrets (`BETTER_AUTH_SECRET`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`) before deploying.

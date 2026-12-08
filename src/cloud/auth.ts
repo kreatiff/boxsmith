@@ -20,6 +20,8 @@ export type AuthCapabilities = {
   turnstileSiteKey: string | null;
   /** False when the server cannot send email (no Resend key outside local dev): hide magic links and password resets. */
   email: boolean;
+  /** False when sign-up would dead-end because email verification is on without email delivery. */
+  signUp?: boolean;
 };
 
 export type ApiResponse<T> =
@@ -115,4 +117,10 @@ export const signOut = () =>
   api<{ success: boolean }>('/sign-out', {
     method: 'POST',
     body: JSON.stringify({}),
+  });
+
+export const deleteAccount = (password?: string) =>
+  api<{ success?: boolean }>('/delete-user', {
+    method: 'POST',
+    body: JSON.stringify(password ? { password } : {}),
   });

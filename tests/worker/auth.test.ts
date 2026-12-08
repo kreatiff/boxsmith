@@ -52,6 +52,7 @@ describe('worker auth and routing', () => {
       google: true,
       turnstileSiteKey: 'ts-site',
       email: false,
+      signUp: false,
     });
   });
 
@@ -87,7 +88,7 @@ describe('worker auth and routing', () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(body),
         }),
-        makeEnv(),
+        makeEnv({ RESEND_API_KEY: 're_test' }),
       );
       expect(res.status).toBe(400);
       expect(await res.json()).toMatchObject({ code: 'WEAK_PASSWORD' });

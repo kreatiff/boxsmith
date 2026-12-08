@@ -2,7 +2,7 @@
 
 **Design a box in your browser. Print it in an afternoon.**
 
-Boxsmith is a parametric box generator for 3D printing. Change a number, watch the box update, export a watertight STL or 3MF. Everything runs in your browser: no account, no server, no upload.
+Boxsmith is a parametric box generator for 3D printing. Change a number, watch the box update, export a watertight STL or 3MF. It runs locally in your browser by default (no account required). Signing in is optional for saving projects to your account and creating read-only `/s/<id>` share links; when signed in, Boxsmith stores only your account credentials/session and your saved project JSON, and lets you export all your projects as a `.zip` or delete your account and cloud projects at any time.
 
 ## Why Boxsmith
 
@@ -25,7 +25,7 @@ Most box generators give you a rectangle with a height. Boxsmith lets every wall
 | Rims | Flat, rounded, chamfer, bead, stacking lip (lip height and the recess underneath can be set separately) |
 | Export | Binary STL, or 3MF with box and lid as separate objects, centred on your bed. The 3MF also carries the design settings, so Open can rebuild the box from it |
 | Open in slicer | Optional "Open in Bambu Studio" split button, with OrcaSlicer and PrusaSlicer in the dropdown. Uploads a copy for 5 minutes via [`worker-share/`](worker-share/README.md); hidden unless configured |
-| Workflow | Multi-box projects (per-box undo history, quantities), undo/redo, autosave, shareable project links, save/load project JSON, reopen a 3MF exported from Boxsmith, design presets |
+| Workflow | Multi-box projects (per-box undo history, quantities), undo/redo, local autosave, optional cloud accounts (save/load, My projects manager, `.zip` export-all, account deletion), read-only `/s/<id>` share links alongside `#P=` links, save/load project JSON, reopen a 3MF exported from Boxsmith, design presets |
 | Viewer | Orbit, section cut, wireframe, dimension labels (lid height and total height with the lid; a Detailed toggle adds wall heights, compartment widths, divider height, wall and floor thickness), lid open-angle slider |
 
 ## Getting started
