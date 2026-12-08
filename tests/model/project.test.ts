@@ -8,6 +8,7 @@ import {
   parseProject,
   projectFromParams,
 } from '../../src/model/project';
+import { decodeProject, encodeParams, encodeProject, projectFromHash } from '../../src/model/urlState';
 
 describe('parseProject', () => {
   it('round-trips a project', () => {
@@ -103,5 +104,33 @@ describe('parseProject', () => {
     let o: unknown = {};
     for (let i = 0; i < 100_000; i++) o = { a: o };
     expect(parseProject({ boxes: [{ id: 'a', params: o }] })).toBeNull();
+  });
+});
+
+describe('project links', () => {
+  it('round-trips a three-box project through #P=', () => {
+    const p = projectFromParams(DEFAULT_PARAMS, 'Shelf');
+    p.boxes.push({ ...p.boxes[0], id: 'b2', name: 'Box 2' }, { ...p.boxes[0], id: 'b3', name: 'Box 3' });
+    expect(projectFromHash(`#P=${encodeProject(p)}`)).toEqual(p);
+  });
+
+  it('fits three boxes in less space than one uncompressed single-box link', () => {
+    const p = projectFromParams(DEFAULT_PARAMS);
+    p.boxes.push({ ...p.boxes[0], id: 'b2' }, { ...p.boxes[0], id: 'b3' });
+    expect(encodeProject(p).length).toBeLessThan(encodeParams(DEFAULT_PARAMS).length);
+  });
+
+  it('still opens old #p= links as a one-box project', () => {
+    const p = projectFromHash(`#p=${encodeParams({ ...DEFAULT_PARAMS, width: 66 })}`)!;
+    expect(p.boxes[0].params.width).toBe(66);
+  });
+
+  it('returns null for garbage', () => {
+    expect(decodeProject('not-deflate')).toBeNull();
+    expect(projectFromHash('#nothing')).toBeNull();
+  });
+
+  it('refuses over-long input before inflating', () => {
+    expect(decodeProject('A'.repeat(200_001))).toBeNull();
   });
 });
