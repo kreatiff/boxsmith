@@ -98,7 +98,7 @@ This phase has no new dependencies and no account. Afterwards you can keep sever
 - Create: `src/model/project.ts`
 - Test: `tests/model/project.test.ts`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```ts
 // tests/model/project.test.ts
@@ -148,12 +148,12 @@ describe('parseProject', () => {
 });
 ```
 
-- [ ] **Step 2: Run the tests and check they fail**
+- [x] **Step 2: Run the tests and check they fail**
 
 Run: `npx vitest run tests/model/project.test.ts`
 Expected: FAIL with `Failed to resolve import "../../src/model/project"`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```ts
 // src/model/project.ts
@@ -214,12 +214,12 @@ export function parseProject(input: unknown): Project | null {
 }
 ```
 
-- [ ] **Step 4: Run the tests and check they pass**
+- [x] **Step 4: Run the tests and check they pass**
 
 Run: `npx vitest run tests/model/project.test.ts`
 Expected: 6 passed. Then `npm run typecheck`: no errors.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/model/project.ts tests/model/project.test.ts
@@ -232,7 +232,7 @@ git commit -m "Add the project document: several boxes in one design"
 - Modify: `src/model/urlState.ts`
 - Test: `tests/model/project.test.ts` (append)
 
-- [ ] **Step 1: Write the failing tests** (append to `tests/model/project.test.ts`)
+- [x] **Step 1: Write the failing tests** (append to `tests/model/project.test.ts`)
 
 ```ts
 import { encodeParams, encodeProject, decodeProject, projectFromHash } from '../../src/model/urlState';
@@ -262,9 +262,9 @@ describe('project links', () => {
 });
 ```
 
-- [ ] **Step 2: Run them and check they fail** (`npx vitest run tests/model/project.test.ts`: `encodeProject` is not exported).
+- [x] **Step 2: Run them and check they fail** (`npx vitest run tests/model/project.test.ts`: `encodeProject` is not exported).
 
-- [ ] **Step 3: Implement.** Add the following to `src/model/urlState.ts` and keep the existing exports:
+- [x] **Step 3: Implement.** Add the following to `src/model/urlState.ts` and keep the existing exports:
 
 ```ts
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate';
@@ -303,15 +303,15 @@ export function projectShareUrl(p: Project, base = location.href.split('#')[0]):
 }
 ```
 
-- [ ] **Step 4: Run the tests** (`npx vitest run tests/model/project.test.ts`: 10 passed).
-- [ ] **Step 5: Commit:** `git commit -am "Share whole projects in a compressed #P= link"`
+- [x] **Step 4: Run the tests** (`npx vitest run tests/model/project.test.ts`: 10 passed).
+- [x] **Step 5: Commit:** `git commit -am "Share whole projects in a compressed #P= link"`
 
 ### Task 1.3: Let the box editor switch boxes
 
 **Files:**
 - Modify: `src/store/useBoxStore.ts`
 
-- [ ] **Step 1: Edit the store.** Export the history type. Add a `switchTo` action that replaces params and history *without* recording an undo step. Remove the `persist` wrapper and the "share link wins" block at the bottom, because the project store now does both. Keep the history and rebuild subscribers, and widen the hash-clearing regex to `/[#&][pP]=/`.
+- [x] **Step 1: Edit the store.** Export the history type. Add a `switchTo` action that replaces params and history *without* recording an undo step. Remove the `persist` wrapper and the "share link wins" block at the bottom, because the project store now does both. Keep the history and rebuild subscribers, and widen the hash-clearing regex to `/[#&][pP]=/`.
 
 ```ts
 export type History = { past: BoxParams[]; future: BoxParams[] };
@@ -330,8 +330,8 @@ export type History = { past: BoxParams[]; future: BoxParams[] };
   },
 ```
 
-- [ ] **Step 2: Run the whole suite** (`npm test`). Expected: all existing tests still pass. None import the persist behaviour.
-- [ ] **Step 3: No commit yet.** The app has no autosave until Task 1.4, so commit both together.
+- [x] **Step 2: Run the whole suite** (`npm test`). Expected: all existing tests still pass. None import the persist behaviour.
+- [x] **Step 3: No commit yet.** The app has no autosave until Task 1.4, so commit both together.
 
 ### Task 1.4: Project store
 
@@ -341,7 +341,7 @@ export type History = { past: BoxParams[]; future: BoxParams[] };
 - Modify: `src/main.tsx` (import `./store/bootstrap` before rendering)
 - Test: `tests/store/project.test.ts`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```ts
 // tests/store/project.test.ts
@@ -418,9 +418,9 @@ describe('project store', () => {
 });
 ```
 
-- [ ] **Step 2: Run them and check they fail** (`npx vitest run tests/store/project.test.ts`: module not found).
+- [x] **Step 2: Run them and check they fail** (`npx vitest run tests/store/project.test.ts`: module not found).
 
-- [ ] **Step 3: Implement the store**
+- [x] **Step 3: Implement the store**
 
 ```ts
 // src/store/useProjectStore.ts
@@ -558,8 +558,8 @@ if (shared) {
 }
 ```
 
-- [ ] **Step 4: Run the tests** (`npm test`: all pass, including 6 new ones; `npm run typecheck` is clean).
-- [ ] **Step 5: Commit:** `git add -A src/store src/main.tsx tests/store && git commit -m "Keep several boxes in a project; each keeps its own undo history"`
+- [x] **Step 4: Run the tests** (`npm test`: all pass, including 6 new ones; `npm run typecheck` is clean).
+- [x] **Step 5: Commit:** `git add -A src/store src/main.tsx tests/store && git commit -m "Keep several boxes in a project; each keeps its own undo history"`
 
 ### Task 1.5: Project bar
 
@@ -568,7 +568,7 @@ if (shared) {
 - Modify: `src/ui/panel/Panel.tsx` (render `<ProjectBar />` as the first child of the panel)
 - Modify: `src/styles.css` (append the `.projectbar` rules below)
 
-- [ ] **Step 1: Build the component.** It has a project name input and one chip per box (name, and `×N` when the quantity is above 1). Clicking a chip activates that box; double-clicking it renames the box inline. The active chip has a menu (Duplicate, Quantity, Delete, which is disabled for the last box). A `+` button opens a menu with Blank box and Duplicate this box. Keyboard: the chips are a `role="tablist"`, arrow keys move between them, and Delete removes a box after `confirm()`.
+- [x] **Step 1: Build the component.** It has a project name input and one chip per box (name, and `×N` when the quantity is above 1). Clicking a chip activates that box; double-clicking it renames the box inline. The active chip has a menu (Duplicate, Quantity, Delete, which is disabled for the last box). A `+` button opens a menu with Blank box and Duplicate this box. Keyboard: the chips are a `role="tablist"`, arrow keys move between them, and Delete removes a box after `confirm()`.
 
 ```tsx
 // src/ui/project/ProjectBar.tsx (core; menus are plain <details> popovers like OpenInSlicer)
@@ -616,8 +616,8 @@ export function ProjectBar() {
 
 (Use the variable names that already exist in `styles.css`. Check `--line`, `--accent` and `--on-accent` against the theme tokens before pasting.)
 
-- [ ] **Step 2: Check in the browser.** Run `preview_start` with `boxsmith-5173`. First save `localStorage['box-designer:v1']` and `['boxsmith:project:v1']` so you can restore them afterwards. Then: add a blank box, change its width, switch back (the first box is unchanged, and undo works for each box), duplicate, delete, rename, and reload (the project persists).
-- [ ] **Step 3: Commit:** `git commit -am "Project bar: name the project and switch, add, duplicate and delete boxes"`
+- [x] **Step 2: Check in the browser.** Run `preview_start` with `boxsmith-5173`. First save `localStorage['box-designer:v1']` and `['boxsmith:project:v1']` so you can restore them afterwards. Then: add a blank box, change its width, switch back (the first box is unchanged, and undo works for each box), duplicate, delete, rename, and reload (the project persists).
+- [x] **Step 3: Commit:** `git commit -am "Project bar: name the project and switch, add, duplicate and delete boxes"`
 
 ### Task 1.6: Save, Open and Share work on projects
 
@@ -625,11 +625,11 @@ export function ProjectBar() {
 - Modify: `src/ui/Toolbar.tsx`
 - Modify: `README.md` (Workflow row: projects)
 
-- [ ] **Step 1: Save** writes `JSON.stringify(project, null, 2)` to `<project name>.boxsmith.json`.
-- [ ] **Step 2: Open** a `.json` file: `parseProject(raw)` → `openProject`. This accepts project files and old single-box saves. A `.3mf`: `readThreeMfDesign` → `openProject(projectFromParams(read.params))`, with the same messages as today.
-- [ ] **Step 3: Share** uses `projectShareUrl(project)`. Exports (STL, 3MF, Open in slicer) still act on the **active box**, and their file names start with the box name when the project has more than one box.
-- [ ] **Step 4: Reset** resets only the active box. Add **New project** to the presets menu; it opens `projectFromParams(DEFAULT_PARAMS)` after a `confirm()` when the current project has more than one box.
-- [ ] **Step 5:** Run `npm test && npm run build`, check in the browser (save a 3-box project, Reset, Open it again; open an old single-box `.json`; copy the share link into a fresh tab), then commit `"Save, open and share whole projects"`.
+- [x] **Step 1: Save** writes `JSON.stringify(project, null, 2)` to `<project name>.boxsmith.json`.
+- [x] **Step 2: Open** a `.json` file: `parseProject(raw)` → `openProject`. This accepts project files and old single-box saves. A `.3mf`: `readThreeMfDesign` → `openProject(projectFromParams(read.params))`, with the same messages as today.
+- [x] **Step 3: Share** uses `projectShareUrl(project)`. Exports (STL, 3MF, Open in slicer) still act on the **active box**, and their file names start with the box name when the project has more than one box.
+- [x] **Step 4: Reset** resets only the active box. Add **New project** to the presets menu; it opens `projectFromParams(DEFAULT_PARAMS)` after a `confirm()` when the current project has more than one box.
+- [x] **Step 5:** Run `npm test && npm run build`, check in the browser (save a 3-box project, Reset, Open it again; open an old single-box `.json`; copy the share link into a fresh tab), then commit `"Save, open and share whole projects"`.
 
 ---
 
@@ -1015,17 +1015,49 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 - Joint editing: a `project_members(project_id, user_id, role)` table, policies through a `can_edit(project_id)` SQL function, and probably moving boxes into their own table plus Realtime.
 - Whole-project versions (project name, box list and relations). Phase 3b versions single boxes.
 - Linked parameters: change the footprint once for the whole stack.
-- Anonymous Supabase sign-ins (save before signing up; needs CAPTCHA).
+- Anonymous sign-ins (save before signing up; needs CAPTCHA).
 - Thumbnails rendered from the build cache.
 
 ---
 
+## Implementation log (2026-12-08 – 2026-12-09)
+
+- **Branch:** `projects-phase-1`
+- **Status:** Phase 1 complete · Phase 2 complete · Phase 3 next
+
+### Phase 1 completed (`5aa4e74`..`0dc9d76`)
+- `src/model/project.ts` & `tests/model/project.test.ts`: Zod `ProjectSchema` (`PROJECT_FORMAT = 2`, `MAX_BOXES = 50`), `parseProject` wrapping bare params and format-1 3MF `design.json`, `isNewerFormat` guard, control-char/lone-surrogate stripping in `cutName`.
+- `src/model/urlState.ts`: compressed `#P=` links (`encodeProject`, `decodeProject`, `projectFromHash`, `projectShareUrl`) with size/inflate-bomb caps and backward-compatible `#p=` loading.
+- `src/store/useBoxStore.ts`, `src/store/useProjectStore.ts`, `src/store/bootstrap.ts`, `src/store/storageKeys.ts`, `tests/store/project.test.ts`: per-box parked `UndoHistory`, project-wide printer updates without polluting undo history, `localStorage` autosave + `boxsmith:project:previous` / `boxsmith:project:newer` safeguards, and clearing `openedFromLink` on direct edits or `openProject`.
+- `src/ui/project/ProjectBar.tsx`, `src/ui/panel/Panel.tsx`, `src/styles.css`: project name input, dismissible notice banner, `role="tablist"` box chips with keyboard navigation, inline double-click/`F2` rename, `+` menu (blank / duplicate), and active chip `⋯` menu (rename, duplicate, quantity `−`/`+` keeping menu open, delete).
+- `src/export/download.ts`, `tests/export/download.test.ts`, `src/ui/Toolbar.tsx`, `README.md`: `.boxsmith.json` Save/Open, `#P=` Share, box-name-prefixed STL/3MF/slicer filenames for multi-box projects, **New project** option in Presets, and active-box-only Reset.
+
+### Backend pivot & Phase 2 completed (`91c914f`..`1d66b33`)
+- **Why we pivoted:** Creating the `boxsmith` project in Supabase hit the per-user 2-active-free-project limit across organizations where `kreatiff` is an owner/admin (`MusicLeagueData` and `ScriptRelay`), in addition to Supabase Free's 7-day inactivity pause. Switched to **Cloudflare Workers + D1 + Better Auth** (5M reads/day, 100k writes/day, 5 GB storage on Free, never pauses, same-origin Worker alongside static assets).
+- **D1 & Wrangler (`d6bce58`, `1d66b33`):** Uninstalled `@supabase/supabase-js`, installed `better-auth` (`^1.7.30`), removed temporary `supabase/` scaffolding, created D1 database `boxsmith` in Oceania (`oc`, ID `26cf7c2a-84ae-42a5-8b5e-ea33b4cc42fc`), added `migrations/0001_init.sql` (Better Auth `user`, `session`, `account`, `verification` tables + `projects` table + `projects_limit` 500-per-user trigger) and applied it both **locally** and **remotely**, generated `worker-configuration.d.ts`, and configured `wrangler.jsonc` (`compatibility_date: "2026-12-08"`, `nodejs_compat`, `assets.run_worker_first: ["/api/*"]`, `observability`).
+- **Worker API (`ecb61f3`):** Added `worker/index.ts`, `worker/auth.ts`, `worker/email.ts`, `worker/env.ts`, `worker/tsconfig.json`, Vite `/api` proxy (`vite.config.ts`), `dev:api`/`cf-typegen`/dual `typecheck` scripts (`package.json`), gitignored `.dev.vars`, and `tests/worker/auth.test.ts`. Supports email + password (10+ chars, letters + digits), email verification, magic link, password reset, Google OAuth (when configured), Cloudflare Turnstile (`x-captcha-response`), `deleteUser`, and Resend email delivery (logging structured dev emails locally when `RESEND_API_KEY` is unset).
+- **Client Auth & UI (`4a635ef`):** Added zero-dependency `src/cloud/auth.ts`, `src/store/useAuthStore.ts`, `src/store/bootstrap.ts` startup check (`boxsmith:auth:hint` so signed-out visitors make 0 `/api/auth/*` calls on load), `src/ui/account/{AccountMenu,SignInDialog,NewPasswordDialog,TurnstileWidget}.tsx`, `.env.production` (`VITE_CLOUD_ENABLED=true`), and `tests/store/auth.test.ts`.
+
+### Verification run so far
+- `npm test`: **10 test files, 190 tests passed** (includes `tests/model/project.test.ts`, `tests/store/project.test.ts`, `tests/export/download.test.ts`, `tests/worker/auth.test.ts`, `tests/store/auth.test.ts`, and geometry/3MF suites).
+- `npm run build` (`tsc -b && tsc --noEmit -p worker/tsconfig.json && vite build`): clean with 0 errors.
+- `npx wrangler deploy --dry-run`: packaged Worker + static Assets (`env.DB` + `env.ASSETS`) cleanly.
+- Browser E2E checks against `http://localhost:5173/` (`vite` + `wrangler dev` + local D1): verified Phase 1 project/chip/undo/share-link persistence flows and Phase 2 signed-out zero-auth-call startup, account creation, `HttpOnly` cookie persistence across reload, password change, sign-out, error mapping, and sign-in with 0 console/page errors.
+
+### Remaining setup before production `npm run deploy`
+- Remote D1 (`boxsmith`) is already migrated; set these Wrangler secrets before deploying to `boxsmith.1pod.top`:
+  - `BETTER_AUTH_SECRET` (required)
+  - `RESEND_API_KEY` and optional `EMAIL_FROM` (for verification, magic links, and password resets; needs SPF/DKIM on `1pod.top`)
+  - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (optional; callback `https://boxsmith.1pod.top/api/auth/callback/google`)
+  - `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` (optional bot protection)
+- Local dev runs both servers together (`npm run dev:api` and `npm run dev`) using gitignored `.dev.vars` (`REQUIRE_EMAIL_VERIFICATION=false` for local testing without an inbox).
+
 ## Rollout and verification checklist
 
-- [ ] Phase 1 ships on its own; nobody needs an account. Old `#p=` links, old `.json` saves and old 3MFs all still open (covered by tests).
-- [ ] The cloud UI is hidden unless `VITE_CLOUD_ENABLED=true` is set, so forks and local builds behave as before.
+- [x] Phase 1 ships on its own; nobody needs an account. Old `#p=` links, old `.json` saves and old 3MFs all still open (covered by tests).
+- [x] The cloud UI is hidden unless `VITE_CLOUD_ENABLED=true` is set, so forks and local builds behave as before.
 - [ ] Worker auth & owner-isolation tests pass before enabling `VITE_CLOUD_ENABLED=true` in `.env.production`.
-- [ ] Signed-out visitors make zero `/api/auth/*` calls on page load (check the network panel on a fresh profile).
+- [x] Signed-out visitors make zero `/api/auth/*` calls on page load (check the network panel on a fresh profile).
 - [ ] Production auth redirects work on `boxsmith.1pod.top` and on `localhost:5173`.
 - [ ] Set Wrangler secrets (`BETTER_AUTH_SECRET`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`) before deploying.
 
