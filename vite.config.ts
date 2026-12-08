@@ -6,6 +6,11 @@ export default defineConfig({
   plugins: [react()],
   worker: { format: 'es' },
   optimizeDeps: { exclude: ['manifold-3d'] },
+  server: {
+    proxy: {
+      '/api': 'http://127.0.0.1:8787',
+    },
+  },
   test: {
     include: ['tests/**/*.test.ts'],
     environment: 'node',

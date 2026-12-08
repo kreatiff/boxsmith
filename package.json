@@ -5,10 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
+    "dev:api": "wrangler dev --port 8787",
+    "cf-typegen": "wrangler types",
+    "build": "npm run typecheck && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "typecheck": "tsc -b",
+    "typecheck": "tsc -b && tsc --noEmit -p worker/tsconfig.json",
     "deploy": "npm run build && wrangler deploy"
   },
   "dependencies": {
