@@ -2,7 +2,7 @@
   // Full-stack site on Cloudflare Workers + Static Assets + D1 (free tier). Deploy with: npm run deploy
   "name": "boxsmith",
   "main": "worker/index.ts",
-  "compatibility_date": "2026-12-09",
+  "compatibility_date": "2026-12-08",
   "compatibility_flags": ["nodejs_compat"],
   "routes": [{ "pattern": "boxsmith.1pod.top", "custom_domain": true }],
   "assets": {
