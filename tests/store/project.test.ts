@@ -319,6 +319,14 @@ describe('project store on page load', () => {
       expect(fresh.useProjectStore.getState().openedFromLink).toBe(false);
     });
 
+    it('clears openedFromLink when another project is opened directly', async () => {
+      stubUrl(link(s1));
+      const fresh = await reload();
+      expect(fresh.useProjectStore.getState().openedFromLink).toBe(true);
+      fresh.useProjectStore.getState().openProject(local);
+      expect(fresh.useProjectStore.getState().openedFromLink).toBe(false);
+    });
+
     it('keeps the first backup while the user only follows links, and backs up an edited one', async () => {
       stubUrl(link(s1));
       await reload();

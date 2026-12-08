@@ -6,6 +6,7 @@ import { WallHeightsSection } from './WallHeightsSection';
 import { DividersSection } from './DividersSection';
 import { RimSection } from './RimSection';
 import { LidSection } from './LidSection';
+import { ProjectBar } from '../project/ProjectBar';
 
 const ICONS = {
   dimensions: 'M4 6v12M20 6v12M4 12h16M7.5 8.5 4 12l3.5 3.5M16.5 8.5 20 12l-3.5 3.5',
@@ -83,6 +84,7 @@ export function Panel() {
 
   return (
     <aside className="panel">
+      <ProjectBar />
       <Section {...sec('dimensions', 'Dimensions')}>
         <div className="segmented" role="radiogroup" aria-label="Dimensions measure">
           {(['outer', 'inner'] as const).map((m) => (

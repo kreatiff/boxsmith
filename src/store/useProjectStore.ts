@@ -151,7 +151,7 @@ export const useProjectStore = create<ProjectStore>()(
         openProject: (p) => {
           if (!p.boxes.length) return;
           parked.clear();
-          set({ project: p, activeId: p.boxes[0].id });
+          set({ project: p, activeId: p.boxes[0].id, openedFromLink: false });
           useBoxStore.getState().switchTo(p.boxes[0].params, EMPTY);
         },
       };
