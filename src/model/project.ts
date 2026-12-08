@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { parseParams, type BoxParams } from './schema';
+import { DEFAULT_PARAMS, parseParams, type BoxParams } from './schema';
 
 /**
  * Format 1 = a single box (`{ app, format: 1, params }` in 3MF design.json). Format 2 = a project.
@@ -100,4 +100,16 @@ export function parseProject(input: unknown): Project | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * True for a project nobody has worked on yet: one box named "Box 1" with the default design, in a project with the
+ * default name. The printer does not count; it is a setting, not work.
+ */
+export function isBlankProject(p: Project): boolean {
+  if (p.name !== 'Untitled project' || p.boxes.length !== 1) return false;
+  const [box] = p.boxes;
+  // parseParams writes fields in schema order, so equal designs give equal JSON.
+  const design = (params: BoxParams) => JSON.stringify(parseParams({ ...params, printer: DEFAULT_PARAMS.printer }));
+  return box.name === 'Box 1' && box.quantity === 1 && design(box.params) === design(DEFAULT_PARAMS);
 }

@@ -376,3 +376,201 @@ describe('project store on page load', () => {
     });
   });
 });
+
+describe('cloud project copies', () => {
+  const A = '0b6f1f9e-3c1a-4c6e-9d36-1b2f8a1e7c01';
+  const B = '5d4c3b2a-1f0e-4d9c-8b7a-6e5f4d3c2b1a';
+  const keyA = `boxsmith:project:${A}`;
+  const keyB = `boxsmith:project:${B}`;
+  const local = handMade([{ id: 'l1', params: { ...DEFAULT_PARAMS, width: 71 } }]);
+  const cloudA = { ...handMade([{ id: 'a1', params: { ...DEFAULT_PARAMS, width: 81 } }, { id: 'a2', params: DEFAULT_PARAMS }]), name: 'Cloud A' };
+  const cloudB = { ...handMade([{ id: 'b1', params: { ...DEFAULT_PARAMS, width: 91 } }]), name: 'Cloud B' };
+  const stored = (key: string) => (mem.has(key) ? JSON.parse(mem.get(key)!).state : undefined);
+  const copy = (key: string, state: unknown) => mem.set(key, JSON.stringify({ state, version: 0 }));
+  const link = (id: string, revision: number) => ({ id, revision, savedAt: '2026-12-09T00:00:00.000Z' });
+
+  /** A browser URL that history.pushState / replaceState really change. */
+  function stubUrl(pathname: string) {
+    const loc = { pathname, search: '', hash: '' };
+    const go = (_s: unknown, _t: string, url: string) => {
+      const u = new URL(url, 'https://x');
+      Object.assign(loc, { pathname: u.pathname, search: u.search, hash: u.hash });
+    };
+    vi.stubGlobal('location', loc);
+    vi.stubGlobal('history', { pushState: vi.fn(go), replaceState: vi.fn(go) });
+    return loc;
+  }
+
+  /** A page load of the stores alone (the cloud sync is not started), with cloud saving on. */
+  async function load(pathname: string) {
+    stubUrl(pathname);
+    vi.resetModules();
+    const store = await import('../../src/store/useProjectStore');
+    const { useBoxStore } = await import('../../src/store/useBoxStore');
+    const router = await import('../../src/router');
+    return { ...store, useBoxStore, ...router };
+  }
+
+  beforeEach(() => {
+    mem.clear();
+    vi.stubEnv('VITE_CLOUD_ENABLED', 'true');
+    autosave({ project: local, activeId: 'l1' });
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('keeps one copy per project and never writes a project under another key', async () => {
+    const s = await load('/');
+    expect(s.projectKey()).toBe(PROJECT_AUTOSAVE_KEY);
+    s.useProjectStore.getState().setName('Local work');
+    const localSaved = mem.get(PROJECT_AUTOSAVE_KEY);
+
+    s.navigate(`/p/${A}`);
+    expect(s.projectKey()).toBe(keyA);
+    // Nothing on this device yet: a stand-in, never the local project, and nothing written until the cloud answers.
+    expect(s.useProjectStore.getState().project.name).toBe('Untitled project');
+    expect(s.useProjectStore.getState().cloud).toBeNull();
+    expect(mem.has(keyA)).toBe(false);
+    expect(s.useProjectStore.getState().showCloudVersion(A, cloudA, 3)).toBe(true);
+    expect(stored(keyA)).toMatchObject({ project: cloudA, cloud: { id: A, revision: 3 }, dirty: false });
+    expect(s.useBoxStore.getState().params.width).toBe(81);
+    s.useBoxStore.getState().set('depth', 44);
+    expect(stored(keyA)).toMatchObject({ dirty: true, project: { boxes: [{ params: { depth: 44 } }, {}] } });
+    expect(mem.get(PROJECT_AUTOSAVE_KEY)).toBe(localSaved);
+
+    copy(keyB, { project: cloudB, activeId: 'b1', cloud: link(B, 1), dirty: false });
+    const savedA = mem.get(keyA);
+    s.navigate(`/p/${B}`);
+    expect(s.useProjectStore.getState().project).toEqual(cloudB);
+    expect(s.useBoxStore.getState().params.width).toBe(91);
+    s.useProjectStore.getState().renameBox('b1', 'Bins');
+    expect(mem.get(keyA)).toBe(savedA);
+
+    s.navigate('/');
+    expect(s.projectKey()).toBe(PROJECT_AUTOSAVE_KEY);
+    expect(s.useProjectStore.getState().project.name).toBe('Local work');
+    expect(s.useProjectStore.getState().cloud).toBeNull();
+    expect(s.useBoxStore.getState().params.width).toBe(71);
+    expect(s.useBoxStore.getState().history.past).toHaveLength(0);
+    expect(mem.get(PROJECT_AUTOSAVE_KEY)).toBe(localSaved);
+    expect(stored(keyB).project.boxes[0].name).toBe('Bins');
+  });
+
+  it('restores the copy, its cloud link and unsaved changes after a reload', async () => {
+    copy(keyA, { project: cloudA, activeId: 'a2', cloud: link(A, 3), dirty: false });
+    let s = await load(`/p/${A}`);
+    expect(s.projectKey()).toBe(keyA);
+    expect(s.useProjectStore.getState()).toMatchObject({ project: cloudA, activeId: 'a2', cloud: link(A, 3), dirty: false });
+    s.useBoxStore.getState().set('width', 55);
+    s = await load(`/p/${A}`);
+    expect(s.useProjectStore.getState()).toMatchObject({ activeId: 'a2', cloud: link(A, 3), dirty: true });
+    expect(s.useBoxStore.getState().params.width).toBe(55);
+  });
+
+  it('marks only cloud copies dirty', async () => {
+    const s = await load('/');
+    s.useBoxStore.getState().set('width', 52);
+    expect(stored(PROJECT_AUTOSAVE_KEY).dirty).toBe(false);
+    // A cloud link stored under the local key is ignored.
+    copy(PROJECT_AUTOSAVE_KEY, { project: local, activeId: 'l1', cloud: link(A, 3), dirty: true });
+    const fresh = await load('/');
+    expect(fresh.useProjectStore.getState()).toMatchObject({ cloud: null, dirty: false });
+  });
+
+  it('turns the old single-box autosave into the local project only', async () => {
+    mem.clear();
+    mem.set(LEGACY_AUTOSAVE_KEY, JSON.stringify({ state: { params: { ...DEFAULT_PARAMS, width: 99 } }, version: 0 }));
+    const s = await load(`/p/${A}`);
+    expect(s.useProjectStore.getState().project.boxes[0].params.width).toBe(DEFAULT_PARAMS.width);
+    s.navigate('/');
+    expect(s.useProjectStore.getState().project.boxes[0].params.width).toBe(99);
+    s.navigate(`/p/${B}`);
+    expect(s.useProjectStore.getState().project.boxes[0].params.width).toBe(DEFAULT_PARAMS.width);
+  });
+
+  it('guards every key against a project from a newer Boxsmith', async () => {
+    const newer = { app: 'boxsmith', format: PROJECT_FORMAT + 1, name: 'From the future', boxes: [{ id: 'z', params: {} }] };
+    copy(keyA, { project: newer, activeId: 'z', cloud: link(A, 9), dirty: true });
+    const s = await load('/');
+    s.navigate(`/p/${A}`);
+    const state = s.useProjectStore.getState();
+    expect(state.notice).toContain('saved by a newer version of Boxsmith');
+    expect(state).toMatchObject({ cloud: null, dirty: false });
+    expect(JSON.parse(mem.get(NEWER_PROJECT_KEY)!)).toEqual(newer);
+    expect(stored(keyA).project).toEqual(newer);
+    s.navigate('/');
+    expect(s.useProjectStore.getState().notice).toBeNull();
+  });
+
+  it('opens an unreadable copy as empty, never as the project shown before', async () => {
+    mem.set(keyA, '{not json');
+    const s = await load('/');
+    s.navigate(`/p/${A}`);
+    expect(s.useProjectStore.getState().project.name).toBe('Untitled project');
+    s.useProjectStore.getState().setName('Typed during loading');
+    expect(stored(keyA).project.boxes[0].params.width).toBe(DEFAULT_PARAMS.width);
+    expect(stored(PROJECT_AUTOSAVE_KEY).project).toEqual(local);
+  });
+
+  it('shows a cloud version only in the store of that project', async () => {
+    const s = await load(`/p/${A}`);
+    expect(s.useProjectStore.getState().showCloudVersion(B, cloudB, 1)).toBe(false);
+    expect(mem.has(keyA)).toBe(false);
+    expect(mem.has(keyB)).toBe(false);
+    s.navigate('/');
+    expect(s.useProjectStore.getState().showCloudVersion(A, cloudA, 1)).toBe(false);
+    expect(stored(PROJECT_AUTOSAVE_KEY).project).toEqual(local);
+  });
+
+  it('records a save, keeping the copy dirty when it changed during the save', async () => {
+    copy(keyA, { project: cloudA, activeId: 'a1', cloud: link(A, 3), dirty: false });
+    const s = await load(`/p/${A}`);
+    s.useBoxStore.getState().set('width', 60);
+    let snapshot = s.useProjectStore.getState().project;
+    s.useBoxStore.getState().set('width', 61); // while the save runs
+    s.recordCloudSave(A, 3, 4, snapshot);
+    expect(s.useProjectStore.getState()).toMatchObject({ cloud: { id: A, revision: 4 }, dirty: true });
+    snapshot = s.useProjectStore.getState().project;
+    s.recordCloudSave(A, 3, 5, snapshot); // based on an old revision: ignored
+    expect(s.useProjectStore.getState().cloud?.revision).toBe(4);
+    s.recordCloudSave(A, 4, 5, snapshot);
+    expect(s.useProjectStore.getState()).toMatchObject({ cloud: { id: A, revision: 5 }, dirty: false });
+    expect(stored(keyA)).toMatchObject({ cloud: { id: A, revision: 5 }, dirty: false });
+  });
+
+  it('records a save that finishes after the user has left the project in its stored copy', async () => {
+    copy(keyA, { project: cloudA, activeId: 'a1', cloud: link(A, 3), dirty: false });
+    const s = await load(`/p/${A}`);
+    s.useBoxStore.getState().set('width', 60);
+    const snapshot = s.useProjectStore.getState().project;
+    s.navigate('/');
+    s.recordCloudSave(A, 3, 4, snapshot);
+    expect(stored(keyA)).toMatchObject({ cloud: { id: A, revision: 4 }, dirty: false, project: { boxes: [{ params: { width: 60 } }, {}] } });
+    expect(stored(PROJECT_AUTOSAVE_KEY).project).toEqual(local);
+    // A copy removed meanwhile (sign-out) stays removed.
+    mem.delete(keyA);
+    s.recordCloudSave(A, 4, 5, snapshot);
+    expect(mem.has(keyA)).toBe(false);
+  });
+
+  it('seeds, rebases and forgets copies', async () => {
+    const s = await load('/');
+    s.seedCloudCopy(A, cloudA, 1);
+    expect(stored(keyA)).toMatchObject({ project: cloudA, activeId: 'a1', cloud: { id: A, revision: 1 }, dirty: false });
+    s.navigate(`/p/${A}`);
+    expect(s.useProjectStore.getState().project).toEqual(cloudA);
+    s.rebaseCloudCopy(A, 6);
+    expect(stored(keyA)).toMatchObject({ cloud: { id: A, revision: 6 }, dirty: true });
+    s.forgetCloudCopy(A); // shown: kept
+    expect(mem.has(keyA)).toBe(true);
+    s.navigate('/');
+    s.forgetCloudCopy(A);
+    expect(mem.has(keyA)).toBe(false);
+  });
+
+  it('keeps everything in the local project while cloud saving is off', async () => {
+    vi.stubEnv('VITE_CLOUD_ENABLED', 'false');
+    const s = await load(`/p/${A}`);
+    expect(s.projectKey()).toBe(PROJECT_AUTOSAVE_KEY);
+    expect(s.useProjectStore.getState().project).toEqual(local);
+  });
+});

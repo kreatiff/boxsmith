@@ -7,6 +7,7 @@ import {
   PROJECT_FORMAT,
   PROJECT_NAME_MAX,
   cutName,
+  isBlankProject,
   isNewerFormat,
   parseProject,
   projectFromParams,
@@ -218,5 +219,21 @@ describe('project links', () => {
     const url = projectShareUrl(p, 'https://x/');
     expect(url.startsWith('https://x/#P=')).toBe(true);
     expect(projectFromHash(new URL(url).hash)).toEqual(p);
+  });
+});
+
+describe('isBlankProject', () => {
+  it('is true only for a project nobody has worked on', () => {
+    const blank = projectFromParams(DEFAULT_PARAMS);
+    expect(isBlankProject(blank)).toBe(true);
+    // The printer is a setting, not work.
+    expect(isBlankProject(projectFromParams({ ...DEFAULT_PARAMS, printer: { bedX: 180, bedY: 180, bedZ: 180 } }))).toBe(true);
+    // Through the autosave and back: same answer.
+    expect(isBlankProject(parseProject(JSON.parse(JSON.stringify(blank)))!)).toBe(true);
+    expect(isBlankProject(projectFromParams({ ...DEFAULT_PARAMS, width: DEFAULT_PARAMS.width + 1 }))).toBe(false);
+    expect(isBlankProject({ ...blank, name: 'Drawer' })).toBe(false);
+    expect(isBlankProject({ ...blank, boxes: [{ ...blank.boxes[0], name: 'Screws' }] })).toBe(false);
+    expect(isBlankProject({ ...blank, boxes: [{ ...blank.boxes[0], quantity: 2 }] })).toBe(false);
+    expect(isBlankProject({ ...blank, boxes: [...blank.boxes, { ...blank.boxes[0], id: 'x' }] })).toBe(false);
   });
 });
