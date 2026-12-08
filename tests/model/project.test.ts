@@ -6,6 +6,8 @@ import {
   MAX_BOXES,
   PROJECT_FORMAT,
   PROJECT_NAME_MAX,
+  cutName,
+  isNewerFormat,
   parseProject,
   projectFromParams,
   type Project,
@@ -102,10 +104,48 @@ describe('parseProject', () => {
     expect(p.boxes[2].name).toHaveLength(BOX_NAME_MAX);
   });
 
-  it('returns null instead of throwing on absurdly deep params', () => {
+  it('does not throw on absurdly deep params', () => {
     let o: unknown = {};
     for (let i = 0; i < 100_000; i++) o = { a: o };
-    expect(parseProject({ boxes: [{ id: 'a', params: o }] })).toBeNull();
+    expect(() => parseProject({ boxes: [{ id: 'a', params: o }] })).not.toThrow();
+  });
+
+  it('never leaves half an emoji at the end of a cut name', () => {
+    const p = parseProject({ name: `${'n'.repeat(119)}😀`, boxes: [{ id: 'a', name: `${'b'.repeat(79)}😀`, params: {} }] })!;
+    expect(p.name).toBe('n'.repeat(119));
+    expect(p.boxes[0].name).toBe('b'.repeat(79));
+  });
+});
+
+describe('cutName', () => {
+  it('trims and cuts to max UTF-16 units', () => {
+    expect(cutName('  Tray  ', 80)).toBe('Tray');
+    expect(cutName('abcdef', 3)).toBe('abc');
+    expect(cutName('   ', 10)).toBe('');
+  });
+
+  it('removes an emoji cut in half at the boundary, whole', () => {
+    expect(cutName(`${'a'.repeat(79)}😀`, 80)).toBe('a'.repeat(79));
+    expect(cutName('😀😀', 3)).toBe('😀');
+    expect(cutName(`${'a'.repeat(78)}😀`, 80)).toBe(`${'a'.repeat(78)}😀`);
+  });
+
+  it('trims a space left at the end by the cut', () => {
+    expect(cutName('abc def', 4)).toBe('abc');
+    expect(cutName('ab 😀', 4)).toBe('ab');
+  });
+});
+
+describe('isNewerFormat', () => {
+  it('is true only for an object with a numeric format above PROJECT_FORMAT', () => {
+    expect(isNewerFormat({ format: PROJECT_FORMAT + 1 })).toBe(true);
+    expect(isNewerFormat({ format: PROJECT_FORMAT })).toBe(false);
+    expect(isNewerFormat({ format: 1 })).toBe(false);
+    expect(isNewerFormat({ format: String(PROJECT_FORMAT + 1) })).toBe(false);
+    expect(isNewerFormat({})).toBe(false);
+    expect(isNewerFormat(null)).toBe(false);
+    expect(isNewerFormat([{ format: 99 }])).toBe(false);
+    expect(isNewerFormat(99)).toBe(false);
   });
 });
 

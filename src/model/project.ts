@@ -16,11 +16,19 @@ export const MAX_QUANTITY = 99;
 export const newBoxId = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(4)), (n) => n.toString(16).padStart(2, '0')).join('');
 
+/**
+ * Trim and cut to `max` UTF-16 units. A cut through an emoji would leave half of it (a lone surrogate), which
+ * Postgres jsonb rejects, so that half goes too.
+ */
+export function cutName(s: string, max: number): string {
+  return s.trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+}
+
 /** Trim, cut to `max` (not replace), and fall back only when nothing is left or the value is not a string. */
 const nameField = (max: number, fallback: string) =>
   z
     .string()
-    .transform((s) => s.trim().slice(0, max))
+    .transform((s) => cutName(s, max))
     .pipe(z.string().min(1))
     .catch(fallback);
 
@@ -55,6 +63,10 @@ export function projectFromParams(params: BoxParams, name = 'Untitled project'):
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** True for a document written by a newer Boxsmith (a format this version does not know). */
+export const isNewerFormat = (input: unknown): boolean =>
+  isObject(input) && typeof input.format === 'number' && input.format > PROJECT_FORMAT;
+
 /**
  * Parse untrusted input (autosave, file, link, database row). Accepts a project, a format-1 design.json or bare
  * box params. Entries in `boxes` that are not objects are dropped; bad fields are repaired. Null = nothing usable
@@ -64,7 +76,7 @@ export function parseProject(input: unknown): Project | null {
   try {
     if (!isObject(input)) return null;
     // Newer documents may carry fields we would strip; refuse rather than let an autosave downgrade them.
-    if (typeof input.format === 'number' && input.format > PROJECT_FORMAT) return null;
+    if (isNewerFormat(input)) return null;
     if (input.format === 1 && Object.hasOwn(input, 'params')) return projectFromParams(parseParams(input.params));
     if (!Object.hasOwn(input, 'boxes')) return projectFromParams(parseParams(input));
     const boxes = (Array.isArray(input.boxes) ? input.boxes : []).slice(0, MAX_BOXES).flatMap((b) => {
