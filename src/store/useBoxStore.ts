@@ -3,7 +3,7 @@ import { DEFAULT_PARAMS, type BoxParams, type WallHeight, type WallId } from '..
 import type { BuildResult } from '../geometry/assemble';
 import { geometryWorker } from '../worker/client';
 
-export type History = { past: BoxParams[]; future: BoxParams[] };
+export type UndoHistory = { past: BoxParams[]; future: BoxParams[] };
 
 type BuildState =
   | { status: 'idle' | 'building'; result: BuildResult | null; error: null }
@@ -20,17 +20,19 @@ type Store = {
   setWalls: (walls: BoxParams['walls'], transition?: BoxParams['cornerTransition']) => void;
   setDividers: (patch: Partial<BoxParams['dividers']>) => void;
   setInteracting: (v: boolean) => void;
-  /** Replace all params (presets, file load, share link) as one undoable step. */
+  /** Replace all params (a preset, a loaded file) as one undoable step. */
   load: (p: BoxParams) => void;
   undo: () => void;
   redo: () => void;
-  history: History;
-  /** Show another box: replaces params and undo history without adding an undo step. */
-  switchTo: (params: BoxParams, history: History) => void;
-  reset: () => void;
+  history: UndoHistory;
+  /**
+   * Show another box: replaces params and undo history without adding an undo step. The project store passes the
+   * box's stored params object itself, which is how it tells a switch from an edit.
+   */
+  switchTo: (params: BoxParams, history: UndoHistory) => void;
 };
 
-// Saving and the share-link start-up live in useProjectStore / bootstrap: this store edits whichever box is active.
+// Saving, the URL and the share-link start-up live in useProjectStore / bootstrap: this store edits whichever box is active.
 export const useBoxStore = create<Store>()((set, get) => ({
   params: DEFAULT_PARAMS,
   build: { status: 'idle', result: null, error: null },
@@ -75,14 +77,8 @@ export const useBoxStore = create<Store>()((set, get) => ({
     // Only arm the skip when params really change, or the next real edit would be left out of the history.
     if (params !== get().params) skipHistory = true;
     lastEdit = 0;
-    switching = true;
-    try {
-      set({ params, history });
-    } finally {
-      switching = false;
-    }
+    set({ params, history });
   },
-  reset: () => set({ params: DEFAULT_PARAMS }),
 }));
 
 // ---- Undo history: edits within 600 ms of each other (slider drags, typing) collapse into one step ----
@@ -133,13 +129,3 @@ useBoxStore.subscribe((s, prev) => {
   if (s.params !== prev.params || s.interacting !== prev.interacting) scheduleBuild();
 });
 scheduleBuild();
-
-// Once the design is edited, a `#P=` / `#p=` share link in the URL is stale; drop it so a reload keeps the autosave.
-// Showing another box (switchTo) is not an edit: the project store's start-up switch runs before bootstrap reads the
-// link, so it must leave the hash alone. Bootstrap drops the link itself once it has opened it.
-let switching = false;
-useBoxStore.subscribe((s, prev) => {
-  if (!switching && s.params !== prev.params && typeof location !== 'undefined' && /[#&][pP]=/.test(location.hash)) {
-    history.replaceState(null, '', location.pathname + location.search);
-  }
-});

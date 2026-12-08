@@ -1,31 +1,46 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PARAMS, type BoxParams } from '../../src/model/schema';
 import { MAX_BOXES, MAX_QUANTITY, PROJECT_FORMAT, projectFromParams, type Project } from '../../src/model/project';
-import { encodeProject } from '../../src/model/urlState';
+import { encodeParams, encodeProject } from '../../src/model/urlState';
+import { LEGACY_AUTOSAVE_KEY, NEWER_PROJECT_KEY, PROJECT_AUTOSAVE_KEY, PROJECT_BACKUP_KEY } from '../../src/store/storageKeys';
 
 vi.mock('../../src/worker/client', () => ({ geometryWorker: () => ({ build: async () => { throw new Error('no worker in tests'); } }) }));
 
 const mem = new Map<string, string>();
-vi.stubGlobal('localStorage', {
+/** Keys whose writes throw, like a full or blocked localStorage. */
+const failing = new Set<string>();
+const storage = {
   getItem: (k: string) => mem.get(k) ?? null,
-  setItem: (k: string, v: string) => void mem.set(k, String(v)),
+  setItem: (k: string, v: string) => {
+    if (failing.has(k)) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+    mem.set(k, String(v));
+  },
   removeItem: (k: string) => void mem.delete(k),
+};
+const stubStorage = () => vi.stubGlobal('localStorage', storage);
+stubStorage(); // for the store imports in beforeAll
+
+beforeEach(stubStorage);
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  failing.clear();
 });
 
 type ProjectStoreModule = typeof import('../../src/store/useProjectStore');
 type BoxStoreModule = typeof import('../../src/store/useBoxStore');
 
 let useProjectStore: ProjectStoreModule['useProjectStore'];
+let autosaveFailed: ProjectStoreModule['autosaveFailed'];
 let useBoxStore: BoxStoreModule['useBoxStore'];
 
 beforeAll(async () => {
-  // The old single-box autosave, written by zustand persist.
-  mem.set('box-designer:v1', JSON.stringify({ state: { params: { ...DEFAULT_PARAMS, width: 99 } }, version: 0 }));
-  ({ useProjectStore } = await import('../../src/store/useProjectStore'));
+  ({ useProjectStore, autosaveFailed } = await import('../../src/store/useProjectStore'));
   ({ useBoxStore } = await import('../../src/store/useBoxStore'));
 });
 
-const withPrinter = (bedX: number): BoxParams => ({ ...DEFAULT_PARAMS, printer: { ...DEFAULT_PARAMS.printer, bedX } });
+const withBedX = (bedX: number): BoxParams => ({ ...DEFAULT_PARAMS, printer: { ...DEFAULT_PARAMS.printer, bedX } });
 
 const handMade = (boxes: { id: string; params: BoxParams }[]): Project => ({
   app: 'boxsmith',
@@ -34,32 +49,30 @@ const handMade = (boxes: { id: string; params: BoxParams }[]): Project => ({
   boxes: boxes.map((b) => ({ ...b, name: b.id.toUpperCase(), quantity: 1 })),
 });
 
-describe('project store', () => {
-  beforeEach(() => useProjectStore.getState().openProject(useProjectStore.getState().project));
+const box = (id: string) => useProjectStore.getState().project.boxes.find((b) => b.id === id)!;
+const printers = () => useProjectStore.getState().project.boxes.map((b) => b.params.printer.bedX);
+const saved = () => JSON.parse(mem.get(PROJECT_AUTOSAVE_KEY)!).state;
 
-  it('turns the old single-box autosave into a one-box project', () => {
-    const { project } = useProjectStore.getState();
-    expect(project.boxes).toHaveLength(1);
-    expect(project.boxes[0].params.width).toBe(99);
-    expect(useBoxStore.getState().params.width).toBe(99);
-  });
+describe('project store', () => {
+  beforeEach(() => useProjectStore.getState().openProject(projectFromParams({ ...DEFAULT_PARAMS })));
 
   it('writes editor changes into the active box', () => {
     useBoxStore.getState().set('depth', 44);
-    const { project, activeId } = useProjectStore.getState();
-    expect(project.boxes.find((b) => b.id === activeId)!.params.depth).toBe(44);
+    expect(box(useProjectStore.getState().activeId).params.depth).toBe(44);
   });
 
-  it('keeps each box’s own undo history when switching', async () => {
+  it('keeps each box’s own undo history when switching', () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.000Z'));
     const first = useProjectStore.getState().activeId;
     useBoxStore.getState().set('width', 70);
-    await new Promise((r) => setTimeout(r, 650)); // past the 600 ms coalescing window
+    vi.setSystemTime(new Date('2026-12-08T12:00:00.650Z')); // past the 600 ms coalescing window
     useBoxStore.getState().set('width', 71);
-    const firstPast = useBoxStore.getState().history.past.length;
+    expect(useBoxStore.getState().history.past).toHaveLength(2);
     useProjectStore.getState().addBox('blank');
     expect(useBoxStore.getState().history.past).toHaveLength(0);
     useProjectStore.getState().setActive(first);
-    expect(useBoxStore.getState().history.past).toHaveLength(firstPast);
+    expect(useBoxStore.getState().history.past).toHaveLength(2);
     expect(useBoxStore.getState().params.width).toBe(71);
   });
 
@@ -68,24 +81,47 @@ describe('project store', () => {
     useProjectStore.getState().addBox('duplicate');
     const { project, activeId } = useProjectStore.getState();
     expect(activeId).not.toBe(before);
-    expect(project.boxes.find((b) => b.id === activeId)!.params).toEqual(project.boxes.find((b) => b.id === before)!.params);
+    expect(box(activeId).params).toEqual(box(before).params);
     for (const b of [...project.boxes]) useProjectStore.getState().removeBox(b.id);
     expect(useProjectStore.getState().project.boxes).toHaveLength(1);
+  });
+
+  it('shows the neighbour with its own history when the active box is removed, and forgets the removed box’s history', () => {
+    useProjectStore.getState().openProject(handMade([{ id: 'a', params: DEFAULT_PARAMS }, { id: '0000000b', params: DEFAULT_PARAMS }, { id: 'c', params: DEFAULT_PARAMS }]));
+    useBoxStore.getState().set('width', 61);
+    useProjectStore.getState().setActive('0000000b');
+    useBoxStore.getState().set('width', 62);
+    useProjectStore.getState().removeBox('0000000b');
+    expect(useProjectStore.getState().project.boxes.map((b) => b.id)).toEqual(['a', 'c']);
+    expect(useProjectStore.getState().activeId).toBe('a');
+    expect(useBoxStore.getState().params.width).toBe(61);
+    expect(useBoxStore.getState().history.past).toHaveLength(1);
+    // A new box that happens to get the removed box's id starts with an empty history.
+    vi.spyOn(crypto, 'getRandomValues').mockImplementation(((a: Uint8Array) => a.fill(0).fill(11, 3)) as unknown as typeof crypto.getRandomValues);
+    useProjectStore.getState().addBox('blank');
+    expect(useProjectStore.getState().activeId).toBe('0000000b');
+    expect(useBoxStore.getState().history.past).toHaveLength(0);
+  });
+
+  it('forgets every box’s undo history when another project is opened', () => {
+    const two = () => handMade([{ id: 'a', params: DEFAULT_PARAMS }, { id: 'b', params: DEFAULT_PARAMS }]);
+    useProjectStore.getState().openProject(two());
+    useProjectStore.getState().setActive('b');
+    useBoxStore.getState().set('width', 62);
+    useProjectStore.getState().setActive('a');
+    useProjectStore.getState().openProject(two());
+    useProjectStore.getState().setActive('b');
+    expect(useBoxStore.getState().history.past).toHaveLength(0);
   });
 
   it('applies a printer change to every box', () => {
     useProjectStore.getState().addBox('blank');
     useBoxStore.getState().set('printer', { bedX: 180, bedY: 180, bedZ: 180 });
-    for (const b of useProjectStore.getState().project.boxes) expect(b.params.printer.bedX).toBe(180);
-  });
-
-  it('persists the project under boxsmith:project:v1', () => {
-    expect(JSON.parse(mem.get('boxsmith:project:v1')!).state.project.boxes.length).toBeGreaterThan(0);
+    expect(printers()).toEqual([180, 180]);
   });
 
   it('does not treat switching boxes as an edit (each box keeps its own printer)', () => {
-    useProjectStore.getState().openProject(handMade([{ id: 'a', params: withPrinter(200) }, { id: 'b', params: withPrinter(300) }]));
-    const printers = () => useProjectStore.getState().project.boxes.map((b) => b.params.printer.bedX);
+    useProjectStore.getState().openProject(handMade([{ id: 'a', params: withBedX(200) }, { id: 'b', params: withBedX(300) }]));
     expect(printers()).toEqual([200, 300]);
     useProjectStore.getState().setActive('b');
     expect(useBoxStore.getState().params.printer.bedX).toBe(300);
@@ -97,6 +133,52 @@ describe('project store', () => {
     expect(printers()).toEqual([250, 250]);
   });
 
+  it('does not bring an old printer back when undoing in a box that was out of the editor', () => {
+    useProjectStore.getState().openProject(handMade([{ id: 'a', params: DEFAULT_PARAMS }, { id: 'b', params: DEFAULT_PARAMS }]));
+    useProjectStore.getState().setActive('b');
+    useBoxStore.getState().set('width', 90);
+    useProjectStore.getState().setActive('a');
+    useBoxStore.getState().set('printer', { ...DEFAULT_PARAMS.printer, bedX: 333 });
+    expect(printers()).toEqual([333, 333]);
+    useProjectStore.getState().setActive('b');
+    useBoxStore.getState().undo();
+    expect(useBoxStore.getState().params.width).toBe(DEFAULT_PARAMS.width);
+    expect(printers()).toEqual([333, 333]);
+    useBoxStore.getState().redo();
+    expect(box('b').params.width).toBe(90);
+    expect(printers()).toEqual([333, 333]);
+  });
+
+  it('autosaves the project under boxsmith:project:v1', () => {
+    useProjectStore.getState().setName('Desk drawer');
+    expect(saved().project.name).toBe('Desk drawer');
+    useBoxStore.getState().set('depth', 45);
+    expect(saved().project.boxes[0].params.depth).toBe(45);
+    expect(saved().activeId).toBe(useProjectStore.getState().activeId);
+    expect(saved()).not.toHaveProperty('notice');
+  });
+
+  it('keeps working when the autosave cannot be written', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    failing.add(PROJECT_AUTOSAVE_KEY);
+    expect(() => useProjectStore.getState().openProject(handMade([{ id: 'a', params: { ...DEFAULT_PARAMS, width: 63 } }]))).not.toThrow();
+    expect(useBoxStore.getState().params.width).toBe(63);
+    expect(autosaveFailed()).toBe(true);
+    expect(() => useBoxStore.getState().set('depth', 46)).not.toThrow();
+    expect(box('a').params.depth).toBe(46);
+    expect(warn).toHaveBeenCalledTimes(1); // once, not on every write
+    // No localStorage at all.
+    vi.stubGlobal('localStorage', null);
+    expect(() => useBoxStore.getState().set('depth', 47)).not.toThrow();
+    expect(autosaveFailed()).toBe(true);
+    // Storage is back: the next write saves and clears the failure.
+    stubStorage();
+    failing.clear();
+    useBoxStore.getState().set('depth', 48);
+    expect(autosaveFailed()).toBe(false);
+    expect(saved().project.boxes[0].params.depth).toBe(48);
+  });
+
   it('does not add a box past MAX_BOXES', () => {
     const boxes = Array.from({ length: MAX_BOXES }, (_, i) => ({ id: `b${i}`, params: DEFAULT_PARAMS }));
     useProjectStore.getState().openProject(handMade(boxes));
@@ -106,17 +188,22 @@ describe('project store', () => {
     expect(useProjectStore.getState().activeId).toBe('b0');
   });
 
+  it('ignores a project without boxes', () => {
+    const before = useProjectStore.getState().project;
+    useProjectStore.getState().openProject({ ...before, boxes: [] });
+    expect(useProjectStore.getState().project).toBe(before);
+  });
+
   it('keeps quantities whole and between 1 and MAX_QUANTITY', () => {
     const id = useProjectStore.getState().activeId;
-    const quantity = () => useProjectStore.getState().project.boxes.find((b) => b.id === id)!.quantity;
     useProjectStore.getState().setQuantity(id, 3.6);
-    expect(quantity()).toBe(4);
+    expect(box(id).quantity).toBe(4);
     useProjectStore.getState().setQuantity(id, 500);
-    expect(quantity()).toBe(MAX_QUANTITY);
+    expect(box(id).quantity).toBe(MAX_QUANTITY);
     useProjectStore.getState().setQuantity(id, -2);
-    expect(quantity()).toBe(1);
+    expect(box(id).quantity).toBe(1);
     useProjectStore.getState().setQuantity(id, NaN);
-    expect(quantity()).toBe(1);
+    expect(box(id).quantity).toBe(1);
   });
 
   it('cuts names without leaving half an emoji', () => {
@@ -126,53 +213,79 @@ describe('project store', () => {
     useProjectStore.getState().openProject(p);
     const id = useProjectStore.getState().activeId;
     useProjectStore.getState().addBox('duplicate');
-    const copy = useProjectStore.getState().activeId;
-    expect(useProjectStore.getState().project.boxes.find((b) => b.id === copy)!.name).toBe('a'.repeat(79));
+    expect(box(useProjectStore.getState().activeId).name).toBe('a'.repeat(79));
     useProjectStore.getState().renameBox(id, `${'b'.repeat(79)}😀`);
-    expect(useProjectStore.getState().project.boxes.find((b) => b.id === id)!.name).toBe('b'.repeat(79));
+    expect(box(id).name).toBe('b'.repeat(79));
     // 78 b + space + the emoji's first half: the half is dropped, then the trailing space.
     useProjectStore.getState().renameBox(id, `${'b'.repeat(78)} 😀`);
-    expect(useProjectStore.getState().project.boxes.find((b) => b.id === id)!.name).toBe('b'.repeat(78));
+    expect(box(id).name).toBe('b'.repeat(78));
     useProjectStore.getState().setName(`  ${'c'.repeat(119)}😀`);
     expect(useProjectStore.getState().project.name).toBe('c'.repeat(119));
   });
 });
 
-/** Fresh copies of both stores, as on a page load, with `saved` as the project autosave. */
-async function freshStores(saved?: unknown) {
-  if (saved === undefined) mem.delete('boxsmith:project:v1');
-  else mem.set('boxsmith:project:v1', JSON.stringify({ state: saved, version: 0 }));
+const autosave = (state: unknown) => mem.set(PROJECT_AUTOSAVE_KEY, JSON.stringify({ state, version: 0 }));
+const backup = () => JSON.parse(mem.get(PROJECT_BACKUP_KEY)!);
+
+/** A page load: fresh copies of the stores, started as main.tsx starts them, from what localStorage holds now. */
+async function reload() {
   vi.resetModules();
   const projectModule = await import('../../src/store/useProjectStore');
-  const boxModule = await import('../../src/store/useBoxStore');
-  return { ...projectModule, useBoxStore: boxModule.useBoxStore };
+  const { useBoxStore } = await import('../../src/store/useBoxStore');
+  await import('../../src/store/bootstrap');
+  return { ...projectModule, useBoxStore };
 }
 
 describe('project store on page load', () => {
+  beforeEach(() => mem.clear());
+
+  it('turns the old single-box autosave into a one-box project', async () => {
+    mem.set(LEGACY_AUTOSAVE_KEY, JSON.stringify({ state: { params: { ...DEFAULT_PARAMS, width: 99 } }, version: 0 }));
+    const fresh = await reload();
+    const { project } = fresh.useProjectStore.getState();
+    expect(project.boxes).toHaveLength(1);
+    expect(project.boxes[0].params.width).toBe(99);
+    expect(fresh.useBoxStore.getState().params.width).toBe(99);
+  });
+
   it('restores the saved project and its active box', async () => {
-    const saved = handMade([{ id: 'a', params: withPrinter(200) }, { id: 'b', params: { ...DEFAULT_PARAMS, width: 55 } }]);
-    const fresh = await freshStores({ project: saved, activeId: 'b' });
+    const project = handMade([{ id: 'a', params: withBedX(200) }, { id: 'b', params: { ...DEFAULT_PARAMS, width: 55 } }]);
+    autosave({ project, activeId: 'b' });
+    const fresh = await reload();
     expect(fresh.useProjectStore.getState().activeId).toBe('b');
-    expect(fresh.useProjectStore.getState().project).toEqual(saved);
+    expect(fresh.useProjectStore.getState().project).toEqual(project);
     expect(fresh.useBoxStore.getState().params.width).toBe(55);
     expect(fresh.useProjectStore.getState().notice).toBeNull();
   });
 
-  it('keeps a project from a newer Boxsmith instead of overwriting it', async () => {
+  describe('with a project from a newer Boxsmith', () => {
     const newer = { app: 'boxsmith', format: PROJECT_FORMAT + 1, name: 'From the future', boxes: [{ id: 'z', params: {} }], shelves: [1] };
-    mem.delete('boxsmith:project:newer');
-    const fresh = await freshStores({ project: newer, activeId: 'z' });
-    const s = fresh.useProjectStore.getState();
-    expect(fresh.NEWER_PROJECT_KEY).toBe('boxsmith:project:newer');
-    expect(JSON.parse(mem.get('boxsmith:project:newer')!)).toEqual(newer);
-    // The editor opens the old single-box autosave instead.
-    expect(s.project.boxes[0].params.width).toBe(99);
-    expect(s.notice).toMatch(/newer version of Boxsmith/);
-    s.dismissNotice();
-    expect(fresh.useProjectStore.getState().notice).toBeNull();
-    // The notice is never saved.
-    fresh.useBoxStore.getState().set('depth', 33);
-    expect(JSON.parse(mem.get('boxsmith:project:v1')!).state).not.toHaveProperty('notice');
+
+    beforeEach(() => {
+      mem.set(LEGACY_AUTOSAVE_KEY, JSON.stringify({ state: { params: { ...DEFAULT_PARAMS, width: 99 } }, version: 0 }));
+      autosave({ project: newer, activeId: 'z' });
+    });
+
+    it('keeps a copy, shows the older autosave and leaves the newer one in place until the first edit', async () => {
+      const before = mem.get(PROJECT_AUTOSAVE_KEY);
+      const fresh = await reload();
+      const s = fresh.useProjectStore.getState();
+      expect(JSON.parse(mem.get(NEWER_PROJECT_KEY)!)).toEqual(newer);
+      expect(s.project.boxes[0].params.width).toBe(99);
+      expect(s.notice).toBe('This project was saved by a newer version of Boxsmith. An older copy is shown; the newer one has been kept.');
+      expect(mem.get(PROJECT_AUTOSAVE_KEY)).toBe(before);
+      fresh.useBoxStore.getState().set('depth', 33);
+      expect(saved().project.format).toBe(PROJECT_FORMAT);
+      expect(saved()).not.toHaveProperty('notice');
+      s.dismissNotice();
+      expect(fresh.useProjectStore.getState().notice).toBeNull();
+    });
+
+    it('does not claim a copy was kept when it could not be written', async () => {
+      failing.add(NEWER_PROJECT_KEY);
+      const fresh = await reload();
+      expect(fresh.useProjectStore.getState().notice).toBe('This project was saved by a newer version of Boxsmith. An older copy is shown.');
+    });
   });
 
   describe('with a share link in the URL', () => {
@@ -184,31 +297,70 @@ describe('project store on page load', () => {
       vi.stubGlobal('history', { replaceState });
       return { loc, replaceState };
     }
+    const link = (p: Project) => `#P=${encodeProject(p)}`;
+    const local = handMade([{ id: 'l1', params: DEFAULT_PARAMS }]);
+    const s1 = handMade([{ id: 's1', params: { ...DEFAULT_PARAMS, width: 61 } }, { id: 's2', params: DEFAULT_PARAMS }]);
+    const s2 = handMade([{ id: 't1', params: { ...DEFAULT_PARAMS, width: 62 } }]);
 
-    afterEach(() => {
-      vi.stubGlobal('location', undefined);
-      vi.stubGlobal('history', undefined);
-    });
+    beforeEach(() => autosave({ project: local, activeId: 'l1' }));
 
     it('opens the link in place of the local project and keeps a backup', async () => {
-      const shared = handMade([{ id: 's1', params: { ...DEFAULT_PARAMS, width: 61 } }, { id: 's2', params: DEFAULT_PARAMS }]);
-      const { replaceState } = stubUrl(`#P=${encodeProject(shared)}`);
-      const local = handMade([{ id: 'l1', params: DEFAULT_PARAMS }]);
-      const fresh = await freshStores({ project: local, activeId: 'l1' });
-      const { BACKUP_KEY } = await import('../../src/store/bootstrap');
-      expect(fresh.useProjectStore.getState().project).toEqual(shared);
+      const { loc, replaceState } = stubUrl(link(s1));
+      const fresh = await reload();
+      expect(fresh.useProjectStore.getState().project).toEqual(s1);
       expect(fresh.useBoxStore.getState().params.width).toBe(61);
-      expect(JSON.parse(mem.get(BACKUP_KEY)!)).toEqual(local);
+      expect(backup()).toEqual(local);
+      expect(fresh.useProjectStore.getState().openedFromLink).toBe(true);
       // The link has been used up; a reload keeps the autosave.
       expect(replaceState).toHaveBeenCalledWith(null, '', '/app?x=1');
+      expect(loc.hash).toBe('');
+      // Any edit, including a rename, makes the linked project the user's own.
+      fresh.useProjectStore.getState().setName('Mine now');
+      expect(fresh.useProjectStore.getState().openedFromLink).toBe(false);
+    });
+
+    it('keeps the first backup while the user only follows links, and backs up an edited one', async () => {
+      stubUrl(link(s1));
+      await reload();
+      stubUrl(link(s1)); // the same link again
+      await reload();
+      expect(backup()).toEqual(local);
+      stubUrl(link(s2));
+      const fresh = await reload();
+      expect(fresh.useProjectStore.getState().project).toEqual(s2);
+      expect(backup()).toEqual(local);
+      fresh.useBoxStore.getState().set('width', 64);
+      expect(fresh.useProjectStore.getState().openedFromLink).toBe(false);
+      stubUrl(link(s1));
+      await reload();
+      expect(backup().boxes[0].params.width).toBe(64);
+    });
+
+    it('opens an old #p= link as a one-box project', async () => {
+      const { loc } = stubUrl(`#p=${encodeParams({ ...DEFAULT_PARAMS, width: 66 })}`);
+      const fresh = await reload();
+      expect(fresh.useProjectStore.getState().project.boxes).toHaveLength(1);
+      expect(fresh.useBoxStore.getState().params.width).toBe(66);
+      expect(backup()).toEqual(local);
+      expect(loc.hash).toBe('');
+    });
+
+    it('still opens the link when the backup cannot be written', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      failing.add(PROJECT_BACKUP_KEY);
+      stubUrl(link(s1));
+      const fresh = await reload();
+      expect(fresh.useProjectStore.getState().project).toEqual(s1);
+      expect(fresh.useBoxStore.getState().params.width).toBe(61);
+      expect(mem.has(PROJECT_BACKUP_KEY)).toBe(false);
     });
 
     it('drops a link it could not open on the first edit, not on a box switch', async () => {
       const { loc } = stubUrl('#P=not-a-link');
-      const saved = handMade([{ id: 'a', params: DEFAULT_PARAMS }, { id: 'b', params: { ...DEFAULT_PARAMS, width: 55 } }]);
-      const fresh = await freshStores({ project: saved, activeId: 'a' });
-      await import('../../src/store/bootstrap');
-      expect(fresh.useProjectStore.getState().project).toEqual(saved);
+      const project = handMade([{ id: 'a', params: DEFAULT_PARAMS }, { id: 'b', params: { ...DEFAULT_PARAMS, width: 55 } }]);
+      autosave({ project, activeId: 'a' });
+      const fresh = await reload();
+      expect(fresh.useProjectStore.getState().project).toEqual(project);
       fresh.useProjectStore.getState().setActive('b');
       expect(loc.hash).toBe('#P=not-a-link');
       fresh.useBoxStore.getState().set('width', 42);
