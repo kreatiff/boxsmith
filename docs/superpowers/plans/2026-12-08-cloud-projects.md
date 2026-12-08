@@ -428,7 +428,7 @@ describe('project store', () => {
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { DEFAULT_PARAMS, parseParams } from '../model/schema';
-import { newBoxId, parseProject, projectFromParams, type Project, type ProjectBox } from '../model/project';
+import { BOX_NAME_MAX, MAX_BOXES, MAX_QUANTITY, PROJECT_NAME_MAX, newBoxId, parseProject, projectFromParams, type Project, type ProjectBox } from '../model/project';
 import { useBoxStore, type History } from './useBoxStore';
 
 const LEGACY_KEY = 'box-designer:v1';
@@ -468,13 +468,15 @@ export const useProjectStore = create<ProjectStore>()(
       return {
         project: initial,
         activeId: initial.boxes[0].id,
-        setName: (name) => set({ project: { ...get().project, name: name.trim().slice(0, 120) || 'Untitled project' } }),
+        setName: (name) => set({ project: { ...get().project, name: name.trim().slice(0, PROJECT_NAME_MAX) || 'Untitled project' } }),
         addBox: (mode) => {
+          // parseProject keeps only MAX_BOXES on reload, so never let the project grow past it.
+          if (get().project.boxes.length >= MAX_BOXES) return;
           const editing = useBoxStore.getState().params;
           const active = get().project.boxes.find((b) => b.id === get().activeId);
           const box: ProjectBox = {
             id: newBoxId(),
-            name: mode === 'duplicate' && active ? `${active.name} copy`.slice(0, 80) : `Box ${get().project.boxes.length + 1}`,
+            name: mode === 'duplicate' && active ? `${active.name} copy`.slice(0, BOX_NAME_MAX) : `Box ${get().project.boxes.length + 1}`,
             quantity: 1,
             params: mode === 'duplicate' ? editing : { ...DEFAULT_PARAMS, printer: editing.printer },
           };
@@ -490,9 +492,9 @@ export const useProjectStore = create<ProjectStore>()(
           set({ project: mapBoxes(get().project, (b) => b.filter((x) => x.id !== id)) });
         },
         renameBox: (id, name) =>
-          set({ project: mapBoxes(get().project, (b) => b.map((x) => (x.id === id ? { ...x, name: name.trim().slice(0, 80) || x.name } : x))) }),
+          set({ project: mapBoxes(get().project, (b) => b.map((x) => (x.id === id ? { ...x, name: name.trim().slice(0, BOX_NAME_MAX) || x.name } : x))) }),
         setQuantity: (id, q) =>
-          set({ project: mapBoxes(get().project, (b) => b.map((x) => (x.id === id ? { ...x, quantity: Math.min(99, Math.max(1, Math.round(q))) } : x))) }),
+          set({ project: mapBoxes(get().project, (b) => b.map((x) => (x.id === id ? { ...x, quantity: Math.min(MAX_QUANTITY, Math.max(1, Math.round(q))) } : x))) }),
         setActive: (id) => {
           const { activeId, project } = get();
           const box = project.boxes.find((b) => b.id === id);
@@ -974,7 +976,7 @@ Shared viewers never see history: `get_shared_project` returns only the doc, and
 
 ### Task 4.1: Relations in the project document
 
-Extend `ProjectSchema` (the defaults keep older docs valid):
+Extend `ProjectSchema` and **bump `PROJECT_FORMAT` to 3**. `parseProject` returns null for formats newer than it knows, so an older client refuses a document with relations instead of stripping them and autosaving the stripped copy. Every later phase that adds fields to the document bumps the format the same way. The `.catch` defaults keep older documents valid:
 
 ```ts
 export const RelationSchema = z.discriminatedUnion('kind', [
