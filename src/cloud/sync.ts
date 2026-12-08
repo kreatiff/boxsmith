@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { PROJECT_NAME_MAX, cutName, isBlankProject, projectFromParams, type Project } from '../model/project';
 import { DEFAULT_PARAMS } from '../model/schema';
 import { currentRoute, navigate, onRouteChange, routePath } from '../router';
-import { PROJECT_AUTOSAVE_KEY, cloudProjectKey } from '../store/storageKeys';
+import { PROJECT_AUTOSAVE_KEY, PROJECT_BACKUP_KEY, cloudProjectKey } from '../store/storageKeys';
 import { setAuthReturnPath, setBeforeSignOut, useAuthStore, type AuthStatus } from '../store/useAuthStore';
 import { useBoxStore } from '../store/useBoxStore';
 import {
@@ -16,11 +16,12 @@ import {
   recordCloudSave,
   seedCloudCopy,
   showCloudCopy,
+  showSharedProject,
   useProjectStore,
   type CloudLink,
 } from '../store/useProjectStore';
 import { createAutosave, retryDelay, type Autosave, type AutosaveStatus } from './autosave';
-import { CloudError, createProject, loadProject, saveProject } from './projects';
+import { CloudError, createProject, loadProject, loadShared, saveProject } from './projects';
 
 /**
  * Keeps the project at `/p/<id>` and the cloud in step; started once from bootstrap when cloud saving is on.
@@ -51,13 +52,15 @@ type SyncState = {
   signIn: { message: string } | null;
   /** Ask whether to save the local project to the account (first sign-in with local work). */
   offerSave: boolean;
+  /** Read-only shared project currently viewed at `/s/<shareId>`. */
+  shared: { id: string; updatedAt: string; project: Project } | null;
   /** An action (save to account, a conflict choice) is running. */
   busy: boolean;
   /** Why the last action failed. */
   error: string | null;
 };
 
-const IDLE = { status: null, gate: null, conflict: null, busy: false, error: null } satisfies Partial<SyncState>;
+const IDLE = { status: null, gate: null, conflict: null, shared: null, busy: false, error: null } satisfies Partial<SyncState>;
 
 export const useSyncStore = create<SyncState>(() => ({ ...IDLE, signIn: null, offerSave: false }));
 
@@ -81,6 +84,8 @@ type Active = { id: string; ownerId: string; engine: Autosave | null; stopWatchi
 
 /** The cloud project being kept in step, if any. */
 let active: Active | null = null;
+/** The shared project currently requested or shown at `/s/<shareId>`. */
+let activeSharedId: string | null = null;
 /** Bumped whenever a load's answer would be stale (another load, leaving the project). */
 let loadSeq = 0;
 let loadRetry: { timer: ReturnType<typeof setTimeout>; stop: () => void } | null = null;
@@ -165,6 +170,13 @@ export function signInAgain() {
 /** Decide what to show for the current page and auth state. Runs on every navigation and auth change. */
 function reconcile() {
   const route = currentRoute();
+  if (route.kind === 'shared') {
+    if (active) leaveCloud(true);
+    if (activeSharedId !== route.id) void openShared(route.id);
+    return;
+  }
+  activeSharedId = null;
+  if (useSyncStore.getState().shared !== null) useSyncStore.setState({ shared: null });
   if (route.kind !== 'cloud') {
     leaveCloud(true);
     return;
@@ -280,10 +292,76 @@ function sessionRanOut(a: Active) {
 /** Load again now (the gate's "Try again"), or check the session again when that is what got no answer. */
 export function retryLoad() {
   const route = currentRoute();
+  if (route.kind === 'shared') {
+    void openShared(route.id);
+    return;
+  }
   if (route.kind !== 'cloud') return;
   if (useAuthStore.getState().status === 'unreachable') void useAuthStore.getState().checkSession();
   else if (active?.id === route.id) void openCloud(route.id, active.ownerId);
 }
+
+async function openShared(shareId: string) {
+  const seq = ++loadSeq;
+  activeSharedId = shareId;
+  useSyncStore.setState({ status: null, gate: { kind: 'loading' }, conflict: null, shared: null, error: null });
+  try {
+    const remote = await loadShared(shareId);
+    if (seq !== loadSeq) return;
+    if (!remote) {
+      useSyncStore.setState({
+        gate: { kind: 'failed', message: 'This project is no longer shared.', retry: false },
+      });
+      return;
+    }
+    showSharedProject(remote.project);
+    useSyncStore.setState({
+      shared: { id: shareId, updatedAt: remote.updatedAt, project: remote.project },
+      gate: null,
+    });
+  } catch (e) {
+    if (seq !== loadSeq) return;
+    const err = e instanceof CloudError ? e : null;
+    if (err?.code === 'NEWER_FORMAT' || err?.code === 'INVALID_PROJECT') {
+      useSyncStore.setState({ gate: { kind: 'failed', message: err.message, retry: false } });
+      return;
+    }
+    useSyncStore.setState({
+      gate: {
+        kind: 'failed',
+        message: err?.offline ? 'You are offline. Try again when the connection is back.' : 'Could not load this shared project.',
+        retry: true,
+      },
+    });
+  }
+}
+
+/** Copy the shared project at `/s/<shareId>` into the user's cloud account (when signed in) or local device storage. */
+export const copySharedProject = () =>
+  run(async () => {
+    const shared = useSyncStore.getState().shared;
+    if (!shared) return;
+    const { status, user } = useAuthStore.getState();
+    if (status === 'signed-in' && user) {
+      const created = await createProject(shared.project);
+      seedCloudCopy(created.id, shared.project, created.revision, user.id, false);
+      navigate(`/p/${created.id}`);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(PROJECT_AUTOSAVE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as { state?: { project?: unknown; openedFromLink?: unknown } };
+        if (parsed?.state?.project && parsed.state.openedFromLink !== true) {
+          localStorage.setItem(PROJECT_BACKUP_KEY, JSON.stringify(parsed.state.project));
+        }
+      }
+    } catch {
+      // Storage blocked or full; still copy the shared project locally.
+    }
+    navigate('/');
+    useProjectStore.getState().openProject(shared.project);
+  });
 
 /** The project is not in the account (deleted, or another account's). */
 function onMissing(a: Active) {

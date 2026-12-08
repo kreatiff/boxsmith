@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { copySharedProject, useSyncStore } from '../../cloud/sync';
 import { BOX_NAME_MAX, MAX_BOXES, MAX_QUANTITY, PROJECT_NAME_MAX } from '../../model/project';
+import { navigate } from '../../router';
 import { useProjectStore } from '../../store/useProjectStore';
 import { SaveStatus } from './SaveStatus';
 
@@ -16,6 +18,10 @@ export function ProjectBar() {
   const removeBox = useProjectStore((s) => s.removeBox);
   const renameBox = useProjectStore((s) => s.renameBox);
   const setQuantity = useProjectStore((s) => s.setQuantity);
+  const shared = useSyncStore((s) => s.shared);
+  const syncBusy = useSyncStore((s) => s.busy);
+  const syncError = useSyncStore((s) => s.error);
+  const readOnly = shared !== null;
 
   const [nameDraft, setNameDraft] = useState(project.name);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -99,11 +105,12 @@ export function ProjectBar() {
     else if (e.key === 'Home') nextIndex = 0;
     else if (e.key === 'End') nextIndex = boxes.length - 1;
     else if (e.key === 'F2') {
+      if (readOnly) return;
       e.preventDefault();
       startRename(boxes[index].id, boxes[index].name);
       return;
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
-      if (boxes.length > 1) {
+      if (!readOnly && boxes.length > 1) {
         e.preventDefault();
         if (confirm(`Delete "${boxes[index].name}"?`)) removeBox(boxes[index].id);
       }
@@ -121,6 +128,26 @@ export function ProjectBar() {
 
   return (
     <div className="projectbar" ref={barRef}>
+      {readOnly && (
+        <div className="shared-banner" role="status">
+          <div className="shared-banner-head">
+            <span>Shared by its owner</span>
+            <div className="shared-banner-actions">
+              <button type="button" className="ghost" onClick={() => navigate('/')}>
+                Local
+              </button>
+              <button type="button" className="primary" disabled={syncBusy} onClick={() => void copySharedProject()}>
+                {syncBusy ? 'Copying…' : 'Make a copy'}
+              </button>
+            </div>
+          </div>
+          {syncError && (
+            <div className="project-sync-error" role="alert">
+              {syncError}
+            </div>
+          )}
+        </div>
+      )}
       {notice && (
         <div className="project-notice" role="status">
           <span>{notice}</span>
@@ -129,26 +156,32 @@ export function ProjectBar() {
           </button>
         </div>
       )}
-      <input
-        className="project-name"
-        aria-label="Project name"
-        maxLength={PROJECT_NAME_MAX}
-        value={nameDraft}
-        onChange={(e) => setNameDraft(e.target.value)}
-        onBlur={() => {
-          setName(nameDraft);
-          setNameDraft(useProjectStore.getState().project.name);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter') {
-            e.currentTarget.blur();
-          } else if (e.key === 'Escape') {
-            setNameDraft(project.name);
-            e.currentTarget.blur();
-          }
-        }}
-      />
-      <SaveStatus />
+      {readOnly ? (
+        <div className="project-name readonly" title={project.name}>
+          {project.name}
+        </div>
+      ) : (
+        <input
+          className="project-name"
+          aria-label="Project name"
+          maxLength={PROJECT_NAME_MAX}
+          value={nameDraft}
+          onChange={(e) => setNameDraft(e.target.value)}
+          onBlur={() => {
+            setName(nameDraft);
+            setNameDraft(useProjectStore.getState().project.name);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.currentTarget.blur();
+            } else if (e.key === 'Escape') {
+              setNameDraft(project.name);
+              e.currentTarget.blur();
+            }
+          }}
+        />
+      )}
+      {!readOnly && <SaveStatus />}
       <div role="tablist" aria-label="Boxes in this project" className="box-chips">
         {project.boxes.map((b, i) => {
           const isActive = b.id === activeId;
@@ -185,16 +218,18 @@ export function ProjectBar() {
                     role="tab"
                     aria-selected={isActive}
                     tabIndex={isActive ? 0 : -1}
-                    className="box-chip"
+                    className={`box-chip${readOnly ? ' readonly' : ''}`}
                     title={b.name}
                     onClick={() => setActive(b.id)}
-                    onDoubleClick={() => startRename(b.id, b.name)}
+                    onDoubleClick={() => {
+                      if (!readOnly) startRename(b.id, b.name);
+                    }}
                     onKeyDown={(e) => onTabKeyDown(e, i)}
                   >
                     <span className="box-chip-label">{b.name}</span>
                     {b.quantity > 1 && <span className="qty">×{b.quantity}</span>}
                   </button>
-                  {isActive && (
+                  {isActive && !readOnly && (
                     <button
                       type="button"
                       className="box-chip-more"
@@ -263,44 +298,46 @@ export function ProjectBar() {
             </div>
           );
         })}
-        <div className="add-box-wrap" ref={openMenu === 'add' ? menuRef : undefined}>
-          <button
-            type="button"
-            className="add-box-btn"
-            aria-label="Add a box"
-            aria-haspopup="menu"
-            aria-expanded={openMenu === 'add'}
-            disabled={atLimit}
-            title={atLimit ? `Maximum ${MAX_BOXES} boxes per project` : 'Add a box'}
-            onClick={(e) => toggleMenu('add', e.currentTarget)}
-          >
-            +
-          </button>
-          {openMenu === 'add' && (
-            <div className={`chip-menu${alignRight ? ' right' : ''}`} role="menu">
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  addBox('blank');
-                  setOpenMenu(null);
-                }}
-              >
-                Blank box
-              </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  addBox('duplicate');
-                  setOpenMenu(null);
-                }}
-              >
-                Duplicate this box
-              </button>
-            </div>
-          )}
-        </div>
+        {!readOnly && (
+          <div className="add-box-wrap" ref={openMenu === 'add' ? menuRef : undefined}>
+            <button
+              type="button"
+              className="add-box-btn"
+              aria-label="Add a box"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'add'}
+              disabled={atLimit}
+              title={atLimit ? `Maximum ${MAX_BOXES} boxes per project` : 'Add a box'}
+              onClick={(e) => toggleMenu('add', e.currentTarget)}
+            >
+              +
+            </button>
+            {openMenu === 'add' && (
+              <div className={`chip-menu${alignRight ? ' right' : ''}`} role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    addBox('blank');
+                    setOpenMenu(null);
+                  }}
+                >
+                  Blank box
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    addBox('duplicate');
+                    setOpenMenu(null);
+                  }}
+                >
+                  Duplicate this box
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

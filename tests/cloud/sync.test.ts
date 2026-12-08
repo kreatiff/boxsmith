@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PARAMS } from '../../src/model/schema';
 import { PROJECT_FORMAT, projectFromParams, type Project } from '../../src/model/project';
 import { encodeProject } from '../../src/model/urlState';
-import { HELD_PROJECT_KEY, PROJECT_AUTOSAVE_KEY } from '../../src/store/storageKeys';
+import { HELD_PROJECT_KEY, PROJECT_AUTOSAVE_KEY, PROJECT_BACKUP_KEY } from '../../src/store/storageKeys';
 
 vi.mock('../../src/worker/client', () => ({ geometryWorker: () => ({ build: async () => { throw new Error('no worker in tests'); } }) }));
 
@@ -10,6 +10,7 @@ const repo = vi.hoisted(() => ({
   loadProject: vi.fn(),
   saveProject: vi.fn(),
   createProject: vi.fn(),
+  loadShared: vi.fn(),
 }));
 vi.mock('../../src/cloud/projects', async (importActual) => ({ ...(await importActual<object>()), ...repo }));
 
@@ -113,6 +114,7 @@ beforeEach(() => {
   repo.loadProject.mockReset().mockResolvedValue({ project: cloudA, revision: 3, shareId: null });
   repo.saveProject.mockReset().mockResolvedValue({ ok: true, revision: 4 });
   repo.createProject.mockReset().mockResolvedValue({ id: B, revision: 1 });
+  repo.loadShared.mockReset().mockResolvedValue({ project: cloudA, updatedAt: '2026-12-09T00:00:00.000Z' });
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -604,5 +606,68 @@ describe('leaving a project', () => {
     expect(repo.createProject).not.toHaveBeenCalled();
     expect(mem.has(keyA)).toBe(false);
     await vi.waitFor(() => expect(app.useAuthStore.getState().user?.id).toBe(otherUser.id));
+  });
+});
+
+describe('shared view /s/<shareId>', () => {
+  const S = '12345678-1234-4234-8234-1234567890ab';
+
+  it('loads read-only without overwriting local storage, allows box switching, and copies locally when signed out', async () => {
+    session = null;
+    const localWork = named('My Local Box', 72);
+    copy(PROJECT_AUTOSAVE_KEY, { project: localWork, activeId: localWork.boxes[0].id, openedFromLink: false });
+
+    const twoBoxShared: Project = {
+      ...cloudA,
+      name: 'Shared Two',
+      boxes: [
+        { id: 'b1', name: 'Box 1', quantity: 1, params: { ...DEFAULT_PARAMS, width: 81 } },
+        { id: 'b2', name: 'Box 2', quantity: 1, params: { ...DEFAULT_PARAMS, width: 92 } },
+      ],
+    };
+    repo.loadShared.mockResolvedValueOnce({ project: twoBoxShared, updatedAt: '2026-12-09T00:00:00.000Z' });
+
+    const app = await open(`/s/${S}`);
+    await vi.waitFor(() => expect(app.useSyncStore.getState().shared?.id).toBe(S));
+    expect(app.projectKey()).toBe(HELD_PROJECT_KEY);
+    expect(app.useProjectStore.getState().project).toEqual(twoBoxShared);
+    expect(stored(PROJECT_AUTOSAVE_KEY).project).toEqual(localWork);
+
+    app.useProjectStore.getState().setActive('b2');
+    expect(app.useBoxStore.getState().params.width).toBe(92);
+
+    await app.copySharedProject();
+    expect(app.loc.pathname).toBe('/');
+    expect(app.projectKey()).toBe(PROJECT_AUTOSAVE_KEY);
+    expect(JSON.parse(mem.get(PROJECT_BACKUP_KEY)!)).toEqual(localWork);
+    expect(stored(PROJECT_AUTOSAVE_KEY).project).toEqual(twoBoxShared);
+    expect(app.useSyncStore.getState().shared).toBeNull();
+  });
+
+  it('copies a shared project to the cloud account when signed in', async () => {
+    mem.set('boxsmith:auth:hint', '1');
+    const app = await open(`/s/${S}`);
+    await vi.waitFor(() => expect(app.useSyncStore.getState().shared?.id).toBe(S));
+    await app.settled();
+
+    repo.loadProject.mockResolvedValue({ project: cloudA, revision: 1, shareId: null });
+    await app.copySharedProject();
+    expect(repo.createProject).toHaveBeenCalledWith(cloudA);
+    expect(app.loc.pathname).toBe(`/p/${B}`);
+    expect(stored(keyB)).toMatchObject({ project: cloudA, cloud: { id: B, revision: 1, ownerId: user.id } });
+  });
+
+  it('shows "This project is no longer shared." when sharing stopped', async () => {
+    session = null;
+    repo.loadShared.mockResolvedValueOnce(null);
+    const app = await open(`/s/${S}`);
+    await vi.waitFor(() =>
+      expect(app.useSyncStore.getState().gate).toEqual({
+        kind: 'failed',
+        message: 'This project is no longer shared.',
+        retry: false,
+      }),
+    );
+    expect(app.useSyncStore.getState().shared).toBeNull();
   });
 });

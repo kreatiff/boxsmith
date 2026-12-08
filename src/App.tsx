@@ -1,4 +1,5 @@
 import { useBoxStore } from './store/useBoxStore';
+import { useSyncStore } from './cloud/sync';
 import { Panel } from './ui/panel/Panel';
 import { Viewport } from './ui/viewer/Viewport';
 import { Toolbar } from './ui/Toolbar';
@@ -40,6 +41,7 @@ export function App() {
       const t = e.target as HTMLElement;
       if (t.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'range') return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      if (useSyncStore.getState().shared !== null) return;
       const k = e.key.toLowerCase();
       if (k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
       else if (k === 'y') { e.preventDefault(); redo(); }

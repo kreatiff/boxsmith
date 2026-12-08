@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from 'react';
+import { useSyncStore } from '../../cloud/sync';
 import { useBoxStore } from '../../store/useBoxStore';
 import { NumberField } from './NumberField';
 import { WALL_IDS } from '../../model/schema';
@@ -58,6 +59,7 @@ export function Panel() {
   const p = useBoxStore((s) => s.params);
   const set = useBoxStore((s) => s.set);
   const setAllHeights = useBoxStore((s) => s.setAllHeights);
+  const readOnly = useSyncStore((s) => s.shared !== null);
 
   // Accordion: one section open at a time; clicking the open one closes it.
   const [openId, setOpenId] = useState<string | null>('dimensions');
@@ -85,7 +87,8 @@ export function Panel() {
   return (
     <aside className="panel">
       <ProjectBar />
-      <Section {...sec('dimensions', 'Dimensions')}>
+      <fieldset className="panel-fields" disabled={readOnly}>
+        <Section {...sec('dimensions', 'Dimensions')}>
         <div className="segmented" role="radiogroup" aria-label="Dimensions measure">
           {(['outer', 'inner'] as const).map((m) => (
             <button key={m} role="radio" aria-checked={p.dimensionMode === m} className={p.dimensionMode === m ? 'on' : ''} onClick={() => set('dimensionMode', m)}>
@@ -128,6 +131,7 @@ export function Panel() {
         <NumberField label="Corner radius" value={p.cornerRadius} onChange={(v) => set('cornerRadius', v)} min={0} max={100} step={0.5} />
         <NumberField label="Bottom chamfer" value={p.bottomChamfer} onChange={(v) => set('bottomChamfer', v)} min={0} max={3} step={0.05} hint="Small bevel on the bottom edge to hide the squashed first layer (elephant's foot)." />
       </Section>
+      </fieldset>
     </aside>
   );
 }

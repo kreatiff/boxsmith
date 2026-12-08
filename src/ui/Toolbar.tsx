@@ -15,14 +15,15 @@ import { downloadBlob, exportFilename, projectFilename } from '../export/downloa
 import { SHARE_ENDPOINT, SLICERS, launchSlicer, uploadForSlicer, type Slicer } from '../export/openInSlicer';
 import { OpenInSlicer } from './OpenInSlicer';
 import { AccountMenu } from './account/AccountMenu';
+import { useSyncStore } from '../cloud/sync';
 import type { BuildResult } from '../geometry/assemble';
 
 /**
- * New project and Open replace the local project, never a cloud one: at `/p/<id>` they first go back to `/`. Resolves
- * once the local project is on screen, so a question asked next is about what the user sees.
+ * New project and Open replace the local project, never a cloud or shared one: at `/p/<id>` or `/s/<shareId>` they
+ * first go back to `/`. Resolves once the local project is on screen, so a question asked next is about what the user sees.
  */
 async function toLocalProject(): Promise<void> {
-  if (currentRoute().kind !== 'cloud') return;
+  if (currentRoute().kind === 'local') return;
   navigate('/');
   // After the next paint; the timer covers a page that is not painting (hidden).
   await new Promise<void>((done) => {
@@ -42,6 +43,7 @@ export function Toolbar() {
   const project = useProjectStore((s) => s.project);
   const activeId = useProjectStore((s) => s.activeId);
   const openProject = useProjectStore((s) => s.openProject);
+  const readOnly = useSyncStore((s) => s.shared !== null);
   const themeId = useViewStore((s) => s.themeId);
   const setView = useViewStore((s) => s.set);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -92,8 +94,19 @@ export function Toolbar() {
   };
   const saveJson = () => downloadBlob(JSON.stringify(project, null, 2), projectFilename(project.name), 'application/json');
   const share = async () => {
+    const route = currentRoute();
+    if (route.kind === 'shared') {
+      const url = location.href;
+      try {
+        await navigator.clipboard.writeText(url);
+        say('Share link copied');
+      } catch {
+        prompt('Copy this share link:', url);
+      }
+      return;
+    }
     // A link to `/`: the design travels in the link itself, whichever project it came from.
-    const onCloud = currentRoute().kind === 'cloud';
+    const onCloud = route.kind === 'cloud';
     const url = projectShareUrl(project, onCloud ? `${location.origin}/` : undefined);
     // At `/` the address bar holds the link too; a cloud project's address stays as it is.
     if (!onCloud) history.replaceState(null, '', url);
@@ -155,6 +168,7 @@ export function Toolbar() {
         <select
           aria-label="Presets"
           value=""
+          disabled={readOnly}
           onChange={(e) => {
             if (e.target.value === '__new__') {
               void (async () => {
@@ -181,13 +195,13 @@ export function Toolbar() {
             <option key={t.id} value={t.id}>{t.label}</option>
           ))}
         </select>
-        <button className="ghost" onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
-        <button className="ghost" onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
+        <button className="ghost" onClick={undo} disabled={readOnly || !canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
+        <button className="ghost" onClick={redo} disabled={readOnly || !canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
         <button className="ghost" onClick={() => fileRef.current?.click()} title="Open a saved project (.boxsmith.json), box (.json) or a 3MF exported from Boxsmith">Open</button>
         <button className="ghost" onClick={saveJson} title="Save project as .boxsmith.json">Save</button>
         <input ref={fileRef} type="file" accept=".json,.3mf,application/json,model/3mf" hidden onChange={(e) => { void openFile(e.target.files?.[0]); e.target.value = ''; }} />
         <button className="ghost" onClick={share} title="Copy a share link for the whole project">Share</button>
-        <button className="ghost" onClick={() => load({ ...DEFAULT_PARAMS, printer: params.printer })} title="Reset the active box to defaults">Reset</button>
+        <button className="ghost" disabled={readOnly} onClick={() => load({ ...DEFAULT_PARAMS, printer: params.printer })} title="Reset the active box to defaults">Reset</button>
         <button className="ghost" onClick={exportStl} disabled={!result || busy}>{result?.lid ? 'Box STL' : 'STL'}</button>
         {result?.lid && <button className="ghost" onClick={exportLidStl} disabled={busy}>Lid STL</button>}
         {SHARE_ENDPOINT && <OpenInSlicer onOpen={openInSlicer} disabled={!result || busy} />}

@@ -138,7 +138,9 @@ let shownCloudId: string | null = null;
  * only on this device.
  */
 export function keyForRoute(route: Route): string {
-  if (!CLOUD_ENABLED || route.kind !== 'cloud') return PROJECT_AUTOSAVE_KEY;
+  if (!CLOUD_ENABLED) return PROJECT_AUTOSAVE_KEY;
+  if (route.kind === 'shared') return HELD_PROJECT_KEY;
+  if (route.kind !== 'cloud') return PROJECT_AUTOSAVE_KEY;
   return route.id === shownCloudId ? cloudProjectKey(route.id) : HELD_PROJECT_KEY;
 }
 
@@ -303,6 +305,14 @@ export function showCloudCopy(id: string): void {
 export function hideCloudCopy(): void {
   shownCloudId = null;
   switchProjectKey(keyForRoute(currentRoute()));
+}
+
+/** Show a read-only shared project (`/s/<shareId>`) in memory only, without touching the local autosave. */
+export function showSharedProject(p: Project): void {
+  if (storeKey !== HELD_PROJECT_KEY || !p.boxes.length) return;
+  parked.clear();
+  useProjectStore.setState({ project: p, activeId: p.boxes[0].id, openedFromLink: false, notice: null, cloud: null, dirty: false });
+  showActiveBox();
 }
 
 /**
