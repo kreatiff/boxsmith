@@ -1,3 +1,4 @@
+import { deflateSync, strToU8 } from 'fflate';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PARAMS } from '../../src/model/schema';
 import {
@@ -7,8 +8,9 @@ import {
   PROJECT_NAME_MAX,
   parseProject,
   projectFromParams,
+  type Project,
 } from '../../src/model/project';
-import { decodeProject, encodeParams, encodeProject, projectFromHash } from '../../src/model/urlState';
+import { decodeProject, encodeParams, encodeProject, projectFromHash, projectShareUrl } from '../../src/model/urlState';
 
 describe('parseProject', () => {
   it('round-trips a project', () => {
@@ -131,6 +133,34 @@ describe('project links', () => {
   });
 
   it('refuses over-long input before inflating', () => {
-    expect(decodeProject('A'.repeat(200_001))).toBeNull();
+    const p = projectFromParams(DEFAULT_PARAMS);
+    expect(decodeProject(encodeProject(p))).not.toBeNull();
+    // inflate ignores trailing bytes, so without the length guard this would still decode.
+    const bytes = deflateSync(strToU8(JSON.stringify(p)));
+    const padded = new Uint8Array(bytes.length + 160_000).fill(0);
+    padded.set(bytes);
+    const link = btoa(Array.from(padded, (b) => String.fromCharCode(b)).join('')).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(link.length).toBeGreaterThan(200_000);
+    expect(decodeProject(link)).toBeNull();
+  });
+
+  it('refuses output that inflates past the cap', () => {
+    const p = projectFromParams(DEFAULT_PARAMS);
+    const fat = (n: number) => encodeProject({ ...p, pad: 'x'.repeat(n) } as Project);
+    expect(decodeProject(fat(1_900_000))).not.toBeNull();
+    expect(decodeProject(fat(2_100_000))).toBeNull();
+  });
+
+  it('prefers #P= over #p= when both are present', () => {
+    const pA = projectFromParams({ ...DEFAULT_PARAMS, width: 51 }, 'A');
+    const hash = `#P=${encodeProject(pA)}&p=${encodeParams({ ...DEFAULT_PARAMS, width: 99 })}`;
+    expect(projectFromHash(hash)).toEqual(pA);
+  });
+
+  it('builds a share URL that round-trips', () => {
+    const p = projectFromParams(DEFAULT_PARAMS, 'Shelf');
+    const url = projectShareUrl(p, 'https://x/');
+    expect(url.startsWith('https://x/#P=')).toBe(true);
+    expect(projectFromHash(new URL(url).hash)).toEqual(p);
   });
 });

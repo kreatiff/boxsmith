@@ -46,6 +46,7 @@ export function encodeProject(p: Project): string {
   return bytesToB64Url(deflateSync(strToU8(JSON.stringify(p)), { level: 9 }));
 }
 
+/** Null for bad base64, bad deflate, oversized input/output, bad JSON, or a newer format. */
 export function decodeProject(s: string): Project | null {
   if (s.length > MAX_LINK_CHARS) return null;
   try {
