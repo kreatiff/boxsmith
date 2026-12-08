@@ -30,7 +30,8 @@ import { CloudError, createProject, loadProject, saveProject } from './projects'
  *   sign-in dialog, returning after signing in. Signed in: a copy of another account's goes unseen; the user's own
  *   shows at once while the cloud version loads. A clean copy takes the cloud version when it differs; a copy with
  *   unsaved changes over an older revision is a conflict.
- * - Then ./autosave saves edits. Its statuses, conflicts and failures land in useSyncStore for the UI.
+ * - Then ./autosave saves edits. Its statuses, conflicts and failures land in useSyncStore for the UI. Leaving the
+ *   project starts its pending save at once.
  * - Save to account (button, or the prompt after signing in with local work) moves the local project into the account.
  * - Signing in removes the copies of every other account. A session that runs out (a 401) keeps only the unsaved
  *   changes on screen, for their owner to sign back in and save. Signing out asks first if changes are not in the
@@ -85,6 +86,8 @@ let loadSeq = 0;
 let loadRetry: { timer: ReturnType<typeof setTimeout>; stop: () => void } | null = null;
 /** Where to go once signed in. */
 let returnTo: string | null = null;
+/** Saves started on leaving a project, by project id; opening it again waits for its save. */
+const leaving = new Map<string, Promise<void>>();
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const signedInUser = () => useAuthStore.getState().user?.id ?? null;
@@ -109,12 +112,35 @@ function stopEngine(a: Active) {
   a.stopWatching = () => {};
 }
 
-/** Stop keeping a cloud project in step. Its device copy stays as the last write left it. */
-function leaveCloud() {
+/** Let the engine of a project the user has left finish its pending save in the background, then stop it. */
+function finishInBackground(a: Active) {
+  const engine = a.engine;
+  a.engine = null;
+  a.stopWatching();
+  a.stopWatching = () => {};
+  if (!engine) return;
+  if (!engine.hasUnsaved()) {
+    engine.dispose();
+    return;
+  }
+  const done: Promise<void> = engine.flush().finally(() => {
+    engine.dispose();
+    if (leaving.get(a.id) === done) leaving.delete(a.id);
+  });
+  leaving.set(a.id, done);
+}
+
+/**
+ * Stop keeping a cloud project in step. Its device copy stays as the last write left it. `send`: the user moved on to
+ * another page, so its pending save starts now (without holding anything up) instead of waiting for the next visit.
+ */
+function leaveCloud(send = false) {
   ++loadSeq;
   stopLoadRetry();
-  if (active) stopEngine(active);
+  const a = active;
   active = null;
+  if (a && send) finishInBackground(a);
+  else if (a) stopEngine(a);
   useSyncStore.setState(IDLE);
 }
 
@@ -140,10 +166,10 @@ export function signInAgain() {
 function reconcile() {
   const route = currentRoute();
   if (route.kind !== 'cloud') {
-    leaveCloud();
+    leaveCloud(true);
     return;
   }
-  if (active && active.id !== route.id) leaveCloud();
+  if (active && active.id !== route.id) leaveCloud(true);
   const { status: auth, user } = useAuthStore.getState();
   if (auth === 'unknown' || auth === 'recovering') {
     // Nothing of a cloud project shows before it is known whose it is (the store holds a stand-in meanwhile).
@@ -178,6 +204,9 @@ async function openCloud(id: string, ownerId: string, attempt = 0) {
 
   let remote: Awaited<ReturnType<typeof loadProject>>;
   try {
+    // A save started when the user last left this project goes first, so it is not taken for someone else's change.
+    await leaving.get(id);
+    if (seq !== loadSeq) return;
     remote = await loadProject(id);
   } catch (e) {
     if (seq === loadSeq) onLoadFailed(a, e, attempt);
@@ -268,13 +297,13 @@ function startEngine(a: Active) {
   stopEngine(a);
   const id = a.id;
   const engine = createAutosave({
-    save: async () => {
-      // The copy as it is now, saved only for its owner.
+    save: async ({ keepalive }) => {
+      // The copy as it is now: the store's while it shows the project, the stored one after the user has left it.
       const copy = readCloudCopy(id);
       if (!copy || copy.cloud.ownerId !== signedInUser()) return { ok: false, reason: 'error', status: 401, message: 'Signed out' };
       if (!copy.dirty) return { ok: true, revision: copy.cloud.revision };
       const base = copy.cloud.revision;
-      const r = await saveProject(id, copy.project, base);
+      const r = await saveProject(id, copy.project, base, { keepalive });
       if (r.ok) recordCloudSave(id, base, r.revision, copy.project);
       return r;
     },
@@ -418,7 +447,8 @@ function onSignedIn(signInEvent: boolean) {
 
 async function beforeSignOut(): Promise<boolean> {
   const engine = active?.engine;
-  if (engine?.hasUnsaved()) await Promise.race([engine.flush(), new Promise((r) => setTimeout(r, 5000))]);
+  const saving = [...leaving.values(), ...(engine?.hasUnsaved() ? [engine.flush()] : [])];
+  if (saving.length) await Promise.race([Promise.all(saving), new Promise((r) => setTimeout(r, 5000))]);
   const unsaved = listCloudCopies().filter((c) => c.dirty).length;
   if (unsaved) {
     const what = unsaved === 1 ? 'A project has changes' : `${unsaved} projects have changes`;

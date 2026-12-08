@@ -137,9 +137,14 @@ describe('autosave timing', () => {
     autosave.edit();
     hide();
     expect(save).toHaveBeenCalledTimes(1);
+    // The page may be closing: the request should outlive it.
+    expect(save).toHaveBeenLastCalledWith({ keepalive: true });
     await settle(ok());
     await vi.advanceTimersByTimeAsync(5000);
     expect(save).toHaveBeenCalledTimes(1);
+    autosave.edit();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(save).toHaveBeenLastCalledWith({ keepalive: false });
   });
 
   it('saves a copy that starts with unsaved changes at once', async () => {

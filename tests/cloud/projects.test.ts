@@ -46,6 +46,18 @@ describe('saveProject', () => {
     expect(body).toEqual({ doc: project, revision: 3 });
   });
 
+  it('asks for a request that outlives the page only when asked and the body fits the browser’s limit', async () => {
+    fetchMock.mockImplementation(async () => json(200, { revision: 4 }));
+    await repo.saveProject('p-1', project, 3);
+    expect(lastCall().init.keepalive).toBeUndefined();
+    await repo.saveProject('p-1', project, 3, { keepalive: true });
+    expect(lastCall().init.keepalive).toBe(true);
+    const large = { ...project, notes: 'x'.repeat(repo.KEEPALIVE_MAX_BYTES) } as Project;
+    expect(await repo.saveProject('p-1', large, 3, { keepalive: true })).toEqual({ ok: true, revision: 4 });
+    expect(lastCall().init.keepalive).toBeUndefined();
+    expect(lastCall().body.doc.notes).toHaveLength(repo.KEEPALIVE_MAX_BYTES);
+  });
+
   it('reports a 409 as a conflict, with the revision now on the server', async () => {
     fetchMock.mockResolvedValueOnce(json(409, { code: 'CONFLICT', message: 'This project was changed somewhere else', revision: 5 }));
     expect(await repo.saveProject('p-1', project, 3)).toEqual({

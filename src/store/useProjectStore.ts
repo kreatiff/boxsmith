@@ -392,7 +392,9 @@ export function recordCloudSave(id: string, base: number, revision: number, save
   if (storeKey === cloudProjectKey(id)) {
     const { cloud, project, dirty } = useProjectStore.getState();
     if (cloud?.id !== id || cloud.revision !== base) return;
-    useProjectStore.setState({ cloud: { ...cloud, revision, savedAt }, dirty: dirty && project !== saved });
+    // `saved` may have been read from storage (a save started after leaving the project): compare contents too.
+    const changed = project !== saved && JSON.stringify(project) !== JSON.stringify(saved);
+    useProjectStore.setState({ cloud: { ...cloud, revision, savedAt }, dirty: dirty && changed });
     return;
   }
   const stored = storage.getItem(cloudProjectKey(id)) as { state?: Partial<Persisted>; version?: number } | null;

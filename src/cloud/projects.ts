@@ -114,9 +114,17 @@ export async function createProject(p: Project): Promise<{ id: string; revision:
   return { id, revision };
 }
 
-/** Saves over `revision`; a newer revision on the server (another tab or device) gives `conflict`. */
-export async function saveProject(id: string, p: Project, revision: number): Promise<SaveResult> {
-  const r = await api(projectPath(id), { method: 'PUT', body: jsonBody({ doc: p, revision }) });
+/** Browsers refuse keepalive requests whose bodies pass 64 KB (all such requests in flight together). */
+export const KEEPALIVE_MAX_BYTES = 60 * 1024;
+
+/**
+ * Saves over `revision`; a newer revision on the server (another tab or device) gives `conflict`. `keepalive`: the
+ * page is going away, so ask for a request that outlives it; a body too large for that goes as a normal request.
+ */
+export async function saveProject(id: string, p: Project, revision: number, { keepalive = false } = {}): Promise<SaveResult> {
+  const body = jsonBody({ doc: p, revision });
+  const outlive = keepalive && new TextEncoder().encode(body).length < KEEPALIVE_MAX_BYTES;
+  const r = await api(projectPath(id), { method: 'PUT', body, ...(outlive ? { keepalive: true } : {}) });
   if (r.ok) {
     const next = fieldsOf(r).revision;
     if (isRevision(next)) return { ok: true, revision: next };

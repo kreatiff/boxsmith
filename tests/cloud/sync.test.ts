@@ -153,7 +153,7 @@ describe('opening /p/<id>', () => {
     const mine = named('Mine', 66);
     copy(keyA, { project: mine, activeId: mine.boxes[0].id, cloud: link(A, 3), dirty: true });
     const app = await open(`/p/${A}`);
-    await vi.waitFor(() => expect(repo.saveProject).toHaveBeenCalledWith(A, mine, 3));
+    await vi.waitFor(() => expect(repo.saveProject).toHaveBeenCalledWith(A, mine, 3, { keepalive: false }));
     await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
     expect(stored(keyA)).toMatchObject({ cloud: { id: A, revision: 4 }, dirty: false });
   });
@@ -166,7 +166,7 @@ describe('opening /p/<id>', () => {
     expect(app.useProjectStore.getState().project).toEqual(mine);
     expect(repo.saveProject).not.toHaveBeenCalled();
     await app.keepMine();
-    await vi.waitFor(() => expect(repo.saveProject).toHaveBeenCalledWith(A, mine, 3));
+    await vi.waitFor(() => expect(repo.saveProject).toHaveBeenCalledWith(A, mine, 3, { keepalive: false }));
     await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
     expect(app.useSyncStore.getState().conflict).toBeNull();
   });
@@ -201,7 +201,7 @@ describe('opening /p/<id>', () => {
     await saving;
     expect(app.projectKey()).toBe(keyB);
     const sent = { ...edited, name: 'Mine (copy)' };
-    await vi.waitFor(() => expect(repo.saveProject).toHaveBeenCalledWith(B, sent, 1));
+    await vi.waitFor(() => expect(repo.saveProject).toHaveBeenCalledWith(B, sent, 1, { keepalive: false }));
     await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
     expect(app.useProjectStore.getState()).toMatchObject({ project: sent, cloud: { id: B, revision: 4 }, dirty: false });
   });
@@ -438,7 +438,7 @@ describe('when the session runs out', () => {
     repo.saveProject.mockResolvedValue({ ok: true, revision: 4 });
     app.signInAgain();
     await app.useAuthStore.getState().signInWithPassword(user.email, 'Boxsmith1234');
-    await vi.waitFor(() => expect(repo.saveProject).toHaveBeenLastCalledWith(A, expect.objectContaining({ name: 'Edited' }), 3));
+    await vi.waitFor(() => expect(repo.saveProject).toHaveBeenLastCalledWith(A, expect.objectContaining({ name: 'Edited' }), 3, { keepalive: false }));
     await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
     expect(app.loc.pathname).toBe(`/p/${A}`);
     expect(stored(keyA)).toMatchObject({ cloud: { revision: 4, ownerId: user.id }, dirty: false });
@@ -472,5 +472,42 @@ describe('when the session runs out', () => {
     expect(app.useAuthStore.getState().status).toBe('signed-out');
     expect(mem.has(keyA)).toBe(false);
     expect(app.useSyncStore.getState().signIn).toEqual({ message: 'Sign in to open this project' });
+  });
+});
+
+describe('leaving a project', () => {
+  async function editAndLeave() {
+    copy(keyA, { project: cloudA, activeId: cloudA.boxes[0].id, cloud: link(A, 3), dirty: false });
+    const app = await open(`/p/${A}`);
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
+    app.useProjectStore.getState().setName('Renamed');
+    expect(app.useSyncStore.getState().status).toEqual({ kind: 'pending' });
+    app.navigate('/');
+    return app;
+  }
+
+  it('starts its pending save at once instead of leaving it for the next visit', async () => {
+    const app = await editAndLeave();
+    expect(app.projectKey()).toBe(PROJECT_AUTOSAVE_KEY);
+    expect(repo.saveProject).toHaveBeenCalledWith(A, expect.objectContaining({ name: 'Renamed' }), 3, { keepalive: false });
+    await vi.waitFor(() => expect(stored(keyA)).toMatchObject({ cloud: { revision: 4 }, dirty: false }));
+    expect(app.useSyncStore.getState().status).toBeNull();
+  });
+
+  it('opening it again waits for that save, so it is not taken for a change made elsewhere', async () => {
+    let finish!: (r: unknown) => void;
+    repo.saveProject.mockReturnValueOnce(new Promise((done) => (finish = done)));
+    const app = await editAndLeave();
+    app.navigate(`/p/${A}`);
+    const loads = repo.loadProject.mock.calls.length;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(repo.loadProject).toHaveBeenCalledTimes(loads);
+    expect(app.useSyncStore.getState().status).toEqual({ kind: 'loading' });
+    repo.loadProject.mockResolvedValue({ project: { ...cloudA, name: 'Renamed' }, revision: 4, shareId: null });
+    finish({ ok: true, revision: 4 });
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
+    expect(app.useSyncStore.getState().conflict).toBeNull();
+    expect(repo.saveProject).toHaveBeenCalledTimes(1);
+    expect(app.useProjectStore.getState()).toMatchObject({ project: { name: 'Renamed' }, cloud: { revision: 4 }, dirty: false });
   });
 });

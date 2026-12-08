@@ -6,7 +6,7 @@ import type { SaveResult } from './projects';
  *
  * - Saves 1.5 s after the last edit, and at most 10 s after the first unsaved one.
  * - One save at a time. An edit made while a save runs is saved by another save afterwards.
- * - Saves at once when the page is hidden.
+ * - Saves at once when the page is hidden, asking for a request that outlives the page (`keepalive`).
  * - Offline, or any error the server may get over: retries after 2, 4, 8, … up to 60 s, and at once when the browser
  *   comes back online. Edits in the meantime wait for the retry.
  * - Too large (413, or a doc the server will not take): stops retrying; the next edit tries again, since it may fix it.
@@ -37,8 +37,11 @@ export type Timers = {
 };
 
 export type AutosaveOptions = {
-  /** Saves the project as it is now. Should not throw; a throw counts as an `error`. */
-  save: () => Promise<SaveResult>;
+  /**
+   * Saves the project as it is now. Should not throw; a throw counts as an `error`. `keepalive`: the page is being
+   * hidden (and may be closed), so the request should outlive it.
+   */
+  save: (how: { keepalive: boolean }) => Promise<SaveResult>;
   onStatus: (status: AutosaveStatus) => void;
   timers?: Timers;
   /** Calls `fn` when the browser comes back online; returns an unsubscribe. */
@@ -105,10 +108,10 @@ export function createAutosave(opts: AutosaveOptions): Autosave {
     clearTimer();
     const now = timers.now();
     const due = Math.min(now + DEBOUNCE_MS, (firstEditAt ?? now) + MAX_WAIT_MS);
-    timer = timers.setTimeout(run, Math.max(0, due - now));
+    timer = timers.setTimeout(() => run(), Math.max(0, due - now));
   };
 
-  function run() {
+  function run(keepalive = false) {
     clearTimer();
     if (disposed || stopped || inFlight || !dirty) return;
     dirty = false;
@@ -117,7 +120,7 @@ export function createAutosave(opts: AutosaveOptions): Autosave {
     inFlight = (async () => {
       let r: SaveResult;
       try {
-        r = await opts.save();
+        r = await opts.save({ keepalive });
       } catch (e) {
         r = { ok: false, reason: 'error', message: e instanceof Error ? e.message : String(e) };
       }
@@ -144,7 +147,7 @@ export function createAutosave(opts: AutosaveOptions): Autosave {
       retrying = kind === 'offline' || kind === 'error';
       if (kind === 'offline' || kind === 'error') {
         const retryInMs = retryDelay(attempt++);
-        timer = timers.setTimeout(run, retryInMs);
+        timer = timers.setTimeout(() => run(), retryInMs);
         emit(kind === 'offline' ? { kind, retryInMs } : { kind, retryInMs, message: r.message });
       } else if (kind === 'too-large') {
         tooLarge = true;
@@ -161,7 +164,7 @@ export function createAutosave(opts: AutosaveOptions): Autosave {
       if (retrying && !inFlight) run();
     }),
     opts.onHidden?.(() => {
-      if (!tooLarge) run();
+      if (!tooLarge) run(true);
     }),
   ];
 
