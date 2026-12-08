@@ -318,6 +318,9 @@ input[type='range']:focus-visible { outline-offset: 2px; border-radius: 4px; }
 .view-controls label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .view-controls input[type='checkbox'] { accent-color: var(--accent); }
 .dim-label { background: color-mix(in srgb, var(--ink) 88%, transparent); border: 1px solid var(--line-strong); border-radius: 4px; padding: 1px 6px; font: 620 11px var(--num); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; color: var(--accent); }
+.dim-label.minor { font-size: 10.5px; font-weight: 560; color: var(--text); padding: 0 5px; }
+.dim-label .dim-sub { color: var(--muted); font-weight: 560; }
+.view-controls label.off { opacity: 0.5; }
 .toast { position: absolute; top: 60px; left: 50%; transform: translateX(-50%); background: var(--accent); color: var(--accent-ink); padding: 6px 14px; border-radius: 6px; font-size: 13px; font-weight: 600; z-index: 5; }
 
 /* Viewport */

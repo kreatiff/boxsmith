@@ -4,6 +4,7 @@ import type { BoxParams } from '../model/schema';
 import { buildDividers } from './dividers';
 import { heightAt } from './heights';
 import { buildLidParts, hingeTongueCutter, layoutLid } from './lid';
+import { measure, type Measurements } from './measure';
 import { arcSegmentsFor, ringPoints, type Footprint } from './path';
 import { wallProfile } from './profile';
 import { sweepShell } from './shell';
@@ -17,6 +18,10 @@ export type BuildStats = {
   volume: number;
   /** mm³ of the separate lid part (0 without a lid). */
   lidVolume: number;
+  /** Height of the lid part itself, plate plus rib or knuckles (0 without a lid). */
+  lidHeight: number;
+  /** Overall height with the lid closed (the box height without a lid). */
+  closedHeight: number;
   triangles: number;
   genus: number;
 };
@@ -31,6 +36,8 @@ export type LidResult = {
   tz: number;
   /** Hinge axis in the closed pose, or null. */
   hinge: { y: number; z: number } | null;
+  /** Bounding box in the print layout. */
+  bounds: { min: [number, number, number]; max: [number, number, number] };
   volume: number;
   triangles: number;
 };
@@ -40,6 +47,8 @@ export type BuildResult = {
   indices: Uint32Array;
   lid: LidResult | null;
   stats: BuildStats;
+  /** Numbers for the detailed dimension overlay. */
+  dims: Measurements;
   warnings: Warning[];
 };
 
@@ -119,6 +128,7 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
         ty: placed.ty,
         tz: placed.tz,
         hinge: lidParts.hinge ? { y: lidParts.hinge.y, z: lidParts.hinge.z } : null,
+        bounds: { min: [lb.min[0], lb.min[1], lb.min[2]], max: [lb.max[0], lb.max[1], lb.max[2]] },
         volume: placed.solid.volume(),
         triangles: lm.triVerts.length / 3,
       };
@@ -132,9 +142,13 @@ export function buildBox(m: ManifoldToplevel, params: BoxParams, quality: Qualit
         inner: { w: d.innerW, d: d.innerD },
         volume: box.volume(),
         lidVolume: lid ? lid.volume : 0,
+        lidHeight: lid ? lid.bounds.max[2] - lid.bounds.min[2] : 0,
+        // Closed pose maps print-layout z to tz − z (see layoutLid), so the lid's lowest print point is its top.
+        closedHeight: Math.max(bb.max[2], lid ? lid.tz - lid.bounds.min[2] : -Infinity) - bb.min[2],
         triangles: mesh.triVerts.length / 3,
         genus: box.genus(),
       },
+      dims: measure(d, fp),
       warnings,
     };
   } finally {

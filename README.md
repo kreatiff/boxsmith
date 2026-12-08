@@ -26,7 +26,7 @@ Most box generators give you a rectangle with a height. Boxsmith lets every wall
 | Export | Binary STL, or 3MF with box and lid as separate objects, centred on your bed |
 | Open in slicer | Optional "Open in Bambu Studio" split button, with OrcaSlicer and PrusaSlicer in the dropdown. Uploads a copy for 5 minutes via [`worker-share/`](worker-share/README.md); hidden unless configured |
 | Workflow | Undo/redo, autosave, shareable link, save/load JSON, design presets |
-| Viewer | Orbit, section cut, wireframe, dimension labels, lid open-angle slider |
+| Viewer | Orbit, section cut, wireframe, dimension labels (lid height and total height with the lid; a Detailed toggle adds wall heights, compartment widths, divider height, wall and floor thickness), lid open-angle slider |
 
 ## Getting started
 

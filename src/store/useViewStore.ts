@@ -5,6 +5,8 @@ import { applyTheme, storeThemeId, storedThemeId } from '../ui/themes';
 type ViewState = {
   display: 'solid' | 'wire';
   dims: boolean;
+  /** Extra dimensions: wall heights, compartment widths, divider height, wall and floor thickness. */
+  dimsDetail: boolean;
   section: { axis: 'x' | 'y' | null; pos: number };
   /** Where the lid is drawn: beside the box (print layout) or on it. */
   lidView: 'print' | 'closed';
@@ -21,6 +23,7 @@ applyTheme(initialTheme);
 export const useViewStore = create<ViewState>((set) => ({
   display: 'solid',
   dims: true,
+  dimsDetail: false,
   section: { axis: null, pos: 0 },
   lidView: 'closed',
   lidAngle: 0,

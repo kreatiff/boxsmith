@@ -1,8 +1,9 @@
 import { Canvas } from '@react-three/fiber';
 import { GizmoHelper, GizmoViewport, Grid, Html, OrbitControls } from '@react-three/drei';
-import { useEffect, useMemo, useRef, type ComponentRef } from 'react';
+import { useEffect, useMemo, useRef, type ComponentRef, type ReactNode } from 'react';
 import * as THREE from 'three';
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import type { Gap, Measurements } from '../../geometry/measure';
 import { useBoxStore } from '../../store/useBoxStore';
 import { useViewStore } from '../../store/useViewStore';
 import { findTheme, resolveTheme } from '../themes';
@@ -82,7 +83,7 @@ function BoxMesh() {
 
 function LidMesh() {
   const lid = useBoxStore((s) => s.build.result?.lid ?? null);
-  const { lidView, lidAngle, display } = useViewStore();
+  const { lidView, lidAngle, display, dims } = useViewStore();
   const clipping = useClipping();
   const colors = useColors();
   const geometry = useMeshGeometry(lid);
@@ -102,12 +103,20 @@ function LidMesh() {
       {display === 'solid' && !cut && <EdgeLines geometry={geometry} />}
     </mesh>
   );
-  if (lidView === 'print') return mesh;
+  // The label lives in the lid's own frame so it follows the lid into the print layout and as the hinge opens.
+  const b = lid.bounds;
+  const part = (
+    <>
+      {mesh}
+      {dims && <DimLabel at={[b.max[0] + 6, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2]}>Lid H {mm(b.max[2] - b.min[2])}</DimLabel>}
+    </>
+  );
+  if (lidView === 'print') return part;
 
   // Closed pose is the print layout flipped back over the X axis (see layoutLid), optionally swung about the hinge axis.
   const closed = (
     <group position={[-lid.tx, lid.ty, lid.tz]} rotation={[Math.PI, 0, 0]}>
-      {mesh}
+      {part}
     </group>
   );
   if (!lid.hinge) return closed;
@@ -118,16 +127,104 @@ function LidMesh() {
   );
 }
 
+const mm = (n: number) => `${n.toFixed(1)} mm`;
+const num = (n: number) => n.toFixed(1);
+
+function DimLabel({ at, minor, children }: { at: [number, number, number]; minor?: boolean; children: ReactNode }) {
+  return (
+    <Html position={at} center zIndexRange={[10, 0]}>
+      <div className={minor ? 'dim-label minor' : 'dim-label'}>{children}</div>
+    </Html>
+  );
+}
+
 function DimLabels() {
-  const o = useBoxStore((s) => s.build.result?.stats.outer);
+  const r = useBoxStore((s) => s.build.result);
   const dims = useViewStore((s) => s.dims);
-  if (!o || !dims) return null;
-  const f = (n: number) => `${n.toFixed(1)} mm`;
+  const detail = useViewStore((s) => s.dimsDetail);
+  const lidOn = useViewStore((s) => s.lidView === 'closed');
+  if (!r || !dims) return null;
+  const o = r.stats.outer;
+  const m = r.dims;
   return (
     <>
-      <Html position={[0, -o.d / 2 - 6, 0]} center zIndexRange={[10, 0]}><div className="dim-label">W {f(o.w)}</div></Html>
-      <Html position={[o.w / 2 + 6, 0, 0]} center zIndexRange={[10, 0]}><div className="dim-label">D {f(o.d)}</div></Html>
-      <Html position={[-o.w / 2 - 6, o.d / 2 + 6, o.h / 2]} center zIndexRange={[10, 0]}><div className="dim-label">H {f(o.h)}</div></Html>
+      <DimLabel at={[0, -o.d / 2 - 6, 0]}>W {mm(o.w)}{detail && <span className="dim-sub"> · inner {num(m.inner.w)}</span>}</DimLabel>
+      <DimLabel at={[o.w / 2 + 6, 0, 0]}>D {mm(o.d)}{detail && <span className="dim-sub"> · inner {num(m.inner.d)}</span>}</DimLabel>
+      <DimLabel at={[-o.w / 2 - 6, o.d / 2 + 6, o.h / 2]}>
+        H {mm(o.h)}{r.lid && <span className="dim-sub"> · {num(r.stats.closedHeight)} with lid</span>}
+      </DimLabel>
+      {detail && <DetailDims m={m} chainZ={(r.lid && lidOn ? r.stats.closedHeight : m.top) + 1.5} />}
+    </>
+  );
+}
+
+const WALL_NAMES = { front: 'Front', right: 'Right', back: 'Back', left: 'Left' } as const;
+
+/** A chain of dimension lines with end ticks, one span per gap, running along `axis` at a fixed offset. */
+function chainSegments(axis: 'x' | 'y', gaps: Gap[], offset: number, z: number): Float32Array {
+  const pt = (s: number, dz: number) => (axis === 'x' ? [s, offset, z + dz] : [offset, s, z + dz]);
+  const out: number[] = [];
+  for (const g of gaps) {
+    out.push(...pt(g.from, 0), ...pt(g.to, 0));
+    for (const s of [g.from, g.to]) out.push(...pt(s, -1.5), ...pt(s, 1.5));
+  }
+  return new Float32Array(out);
+}
+
+function DimLines({ positions }: { positions: Float32Array }) {
+  const color = useColors().vars['--accent'];
+  const geometry = useMemo(() => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    return g;
+  }, [positions]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  return (
+    // Drawn over the model and without tone mapping, so the lines read as clearly as the labels.
+    <lineSegments geometry={geometry} renderOrder={1}>
+      <lineBasicMaterial color={color} toneMapped={false} depthTest={false} transparent />
+    </lineSegments>
+  );
+}
+
+/** Wall heights, compartment widths, divider height, wall and floor thickness. */
+function DetailDims({ m, chainZ }: { m: Measurements; chainZ: number }) {
+  const hw = m.outer.w / 2;
+  const hd = m.outer.d / 2;
+  // Compartment chains sit just outside the front and left walls; a single gap is the inner size, already on W / D.
+  const { xs, ys, lines } = useMemo(() => {
+    const xs = m.gaps.x.length > 1 ? m.gaps.x : [];
+    const ys = m.gaps.y.length > 1 ? m.gaps.y : [];
+    const a = chainSegments('x', xs, -m.outer.d / 2 - 4, chainZ);
+    const b = chainSegments('y', ys, -m.outer.w / 2 - 4, chainZ);
+    const lines = new Float32Array(a.length + b.length);
+    lines.set(a);
+    lines.set(b, a.length);
+    return { xs, ys, lines };
+  }, [m, chainZ]);
+  const wallAt = (id: keyof typeof WALL_NAMES, h: number): [number, number, number] =>
+    id === 'front' ? [0, -hd - 1, h / 2] : id === 'right' ? [hw + 1, 0, h / 2] : id === 'back' ? [0, hd + 1, h / 2] : [-hw - 1, 0, h / 2];
+  const dv = m.dividers;
+  return (
+    <>
+      {m.walls.map((w) => (
+        <DimLabel key={w.id} minor at={wallAt(w.id, (w.start + w.end) / 2)}>
+          {WALL_NAMES[w.id]} {Math.abs(w.start - w.end) < 0.05 ? num(w.start) : `${num(w.start)}–${num(w.end)}`}
+        </DimLabel>
+      ))}
+      {lines.length > 0 && <DimLines positions={lines} />}
+      {xs.map((g, i) => (
+        <DimLabel key={`x${i}`} minor at={[(g.from + g.to) / 2, -hd - 4, chainZ + 5]}>{num(g.to - g.from)}</DimLabel>
+      ))}
+      {ys.map((g, i) => (
+        <DimLabel key={`y${i}`} minor at={[-hw - 4, (g.from + g.to) / 2, chainZ + 5]}>{num(g.to - g.from)}</DimLabel>
+      ))}
+      {dv && (
+        <DimLabel minor at={[dv.at[0], dv.at[1], dv.at[2] + 5]}>
+          Divider {dv.max - dv.min < 0.05 ? mm(dv.max) : `${num(dv.min)}–${mm(dv.max)}`}
+        </DimLabel>
+      )}
+      <DimLabel minor at={[hw + 4, -hd - 4, 0]}>Wall {num(m.wall)} · Floor {mm(m.floor)}</DimLabel>
     </>
   );
 }
@@ -163,6 +260,9 @@ function ViewControls() {
         </>
       )}
       <label><input type="checkbox" checked={v.dims} onChange={(e) => v.set({ dims: e.target.checked })} /> Dimensions</label>
+      <label className={v.dims ? '' : 'off'} title="Wall heights, compartment widths, divider height, wall and floor thickness">
+        <input type="checkbox" checked={v.dimsDetail} disabled={!v.dims} onChange={(e) => v.set({ dimsDetail: e.target.checked })} /> Detailed
+      </label>
     </div>
   );
 }

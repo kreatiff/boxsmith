@@ -51,6 +51,22 @@ export function dividerTops(hStart: number, hEnd: number, d: Derived): [number, 
 }
 
 /**
+ * Wall heights where a divider meets the inner wall faces: [front, back] for an X divider at x = at,
+ * [left, right] for a Y divider at y = at. Feed them to `dividerTops` for the divider's own top line.
+ */
+export function wallHeightsAtDivider(axis: 'x' | 'y', at: number, fp: Footprint, d: Derived): [number, number] {
+  const inFp: Footprint = {
+    ...fp,
+    halfW: fp.halfW - d.wall,
+    halfD: fp.halfD - d.wall,
+    radius: Math.max(MIN_RADIUS, fp.radius - d.wall),
+  };
+  return axis === 'x'
+    ? [heightAt(pAtX(at, inFp, false), d), heightAt(pAtX(at, inFp, true), d)]
+    : [heightAt(pAtY(at, inFp, true), d), heightAt(pAtY(at, inFp, false), d)];
+}
+
+/**
  * All dividers fused into one solid, trimmed to the cavity (plus a small overlap into the walls),
  * or null when there are none.
  */
@@ -89,28 +105,19 @@ export function buildDividers(m: ManifoldToplevel, fp: Footprint, d: Derived): M
       }
     };
 
-    // The divider meets the INNER wall face, so read the wall height where the inner outline is.
-    const inFp: Footprint = {
-      ...fp,
-      halfW: fp.halfW - d.wall,
-      halfD: fp.halfD - d.wall,
-      radius: Math.max(MIN_RADIUS, fp.radius - d.wall),
-    };
     const parts: Manifold[] = [];
     for (const r of runs) {
       // Ends that meet a wall run on into it (the cavity prism below trims them to a small overlap).
       const half = r.axis === 'x' ? fp.halfD : fp.halfW;
       const s0 = r.fromWall ? -half : r.from;
       const s1 = r.toWall ? half : r.to;
+      // The divider meets the INNER wall face, so read the wall height where the inner outline is.
+      const [hA, hB] = wallHeightsAtDivider(r.axis, r.at, fp, d);
       if (r.axis === 'x') {
-        const hA = heightAt(pAtX(r.at, inFp, false), d);
-        const hB = heightAt(pAtX(r.at, inFp, true), d);
         // rotateX(90): (s, z, t) → (s, -t, z); rotateZ(90): → (t, s, z). Thickness ends up along +X.
         const s = track(slab(s0, s1, d.innerD / 2, hA, hB).rotate([90, 0, 90]));
         parts.push(track(s.translate([r.at - t / 2, 0, 0])));
       } else {
-        const hA = heightAt(pAtY(r.at, inFp, true), d);
-        const hB = heightAt(pAtY(r.at, inFp, false), d);
         const s = track(slab(s0, s1, d.innerW / 2, hA, hB).rotate([90, 0, 0])); // thickness ends up along -Y
         parts.push(track(s.translate([0, r.at + t / 2, 0])));
       }
