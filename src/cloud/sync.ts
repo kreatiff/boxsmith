@@ -322,6 +322,8 @@ function startEngine(a: Active) {
       if (active !== a) return;
       useSyncStore.setState({ status: s });
       if (s.kind === 'conflict') showConflict(s.revision);
+      // A 404 may mean another tab switched accounts; re-check the session right away.
+      if (s.kind === 'missing') void useAuthStore.getState().checkSession();
       // Another account signed in meanwhile is not this owner's session ending: reconcile handles that.
       if (s.kind === 'signed-out' && signedInUser() === a.ownerId) sessionRanOut(a);
     },
@@ -390,6 +392,9 @@ export const saveMineAsCopy = () =>
     if (!a) return;
     const { project, cloud } = useProjectStore.getState();
     if (!showing(a.id) || cloud?.ownerId !== a.ownerId || signedInUser() !== a.ownerId) return;
+    // Confirm with the server that this browser is still signed in as the copy's owner before creating in the account.
+    await useAuthStore.getState().checkSession();
+    if (active !== a || !showing(a.id) || useAuthStore.getState().status !== 'signed-in' || signedInUser() !== a.ownerId) return;
     const isConflict = useSyncStore.getState().conflict !== null;
     const copy: Project = isConflict ? { ...project, name: cutName(`${project.name} (copy)`, PROJECT_NAME_MAX) } : project;
     const created = await createProject(copy);

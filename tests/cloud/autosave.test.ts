@@ -172,6 +172,18 @@ describe('autosave timing', () => {
     expect(autosave.hasUnsaved()).toBe(false);
   });
 
+  it('flush stops after one failed attempt while offline instead of looping immediately', async () => {
+    const { save, settle } = controllableSave();
+    const { autosave } = engine(save);
+    autosave.edit();
+    const flushed = autosave.flush();
+    expect(save).toHaveBeenCalledTimes(1);
+    await settle({ ok: false, reason: 'offline' });
+    await flushed;
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(last()).toEqual({ kind: 'offline', retryInMs: 2000 });
+  });
+
   it('stops everything on dispose', async () => {
     const { save } = controllableSave();
     const { autosave, count } = engine(save);

@@ -191,9 +191,10 @@ export function createAutosave(opts: AutosaveOptions): Autosave {
       // Twice at most: the save running now, then one for edits made while it ran.
       for (let i = 0; i < 2; i++) {
         if (inFlight) await inFlight;
-        if (disposed || stopped || tooLarge || !dirty) return;
+        if (disposed || stopped || tooLarge || retrying || !dirty) return;
         run();
         if (inFlight) await inFlight;
+        if (retrying) return;
       }
     },
     hasUnsaved: () => dirty || inFlight !== null,

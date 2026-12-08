@@ -584,4 +584,25 @@ describe('leaving a project', () => {
     expect(repo.saveProject).toHaveBeenCalledTimes(1);
     expect(app.useProjectStore.getState()).toMatchObject({ project: { name: 'Renamed' }, cloud: { revision: 4 }, dirty: false });
   });
+
+  it('verifies the live session before Save mine as a copy so a stale tab cannot save into another account', async () => {
+    copy(keyA, { project: cloudA, activeId: cloudA.boxes[0].id, cloud: link(A, 3), dirty: false });
+    const app = await open(`/p/${A}`);
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
+
+    // Another tab switched accounts: cookies now belong to otherUser, and A is not in otherUser's account.
+    session = otherUser;
+    repo.loadProject.mockResolvedValue(null);
+    repo.saveProject.mockResolvedValue({ ok: false, reason: 'error', status: 404, code: 'NOT_FOUND', message: 'Not found' });
+    const answerSession = holdSessionCheck();
+    app.useProjectStore.getState().setName('u1 secret');
+    hidePage();
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'missing' }));
+    const saving = app.saveMineAsCopy();
+    answerSession(otherUser);
+    await saving;
+    expect(repo.createProject).not.toHaveBeenCalled();
+    expect(mem.has(keyA)).toBe(false);
+    await vi.waitFor(() => expect(app.useAuthStore.getState().user?.id).toBe(otherUser.id));
+  });
 });
