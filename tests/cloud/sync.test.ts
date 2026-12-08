@@ -475,6 +475,80 @@ describe('when the session runs out', () => {
   });
 });
 
+describe('when the session cannot be checked', () => {
+  const mine = named('Mine', 66);
+
+  /** Reloads /p/<A>, with unsaved changes kept on this device, while the session check gets no answer. */
+  async function reloadUnchecked(failure: 'network' | 'bad-gateway') {
+    copy(keyA, { project: mine, activeId: mine.boxes[0].id, cloud: link(A, 3), dirty: true });
+    fetchMock.mockImplementationOnce(async () => {
+      if (failure === 'network') throw new TypeError('Failed to fetch');
+      return new Response('', { status: 502, statusText: 'Bad Gateway' });
+    });
+    const app = await open(`/p/${A}`);
+    const seen = watch(app);
+    await vi.waitFor(() => expect(app.useAuthStore.getState().status).toBe('unreachable'));
+    expect(app.useSyncStore.getState().gate).toEqual({ kind: 'failed', message: expect.stringContaining('reach the server'), retry: true });
+    expect(app.loc.pathname).toBe(`/p/${A}`);
+    expect(app.projectKey()).toBe(HELD_PROJECT_KEY);
+    expect(seen.names).not.toContain('Mine');
+    expect(stored(keyA)).toMatchObject({ project: mine, dirty: true });
+    expect(app.useSyncStore.getState().signIn).toBeNull();
+    expect(repo.loadProject).not.toHaveBeenCalled();
+    return { app, seen };
+  }
+
+  it('keeps the unsaved copy, unseen behind the gate, and shows it once the check answers for its owner', async () => {
+    const { app } = await reloadUnchecked('network');
+    // "Try again" asks the server again.
+    app.retryLoad();
+    await vi.waitFor(() => expect(repo.saveProject).toHaveBeenCalledWith(A, mine, 3, { keepalive: false }));
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
+    expect(app.useSyncStore.getState().gate).toBeNull();
+    expect(app.useProjectStore.getState()).toMatchObject({ project: mine, cloud: { id: A, revision: 4 }, dirty: false });
+    // A late check is no sign-in: nothing is offered.
+    expect(app.useSyncStore.getState().offerSave).toBe(false);
+  });
+
+  it('removes the copy, unseen, once the check answers that nobody is signed in', async () => {
+    const { app, seen } = await reloadUnchecked('bad-gateway');
+    session = null;
+    // Back online: the auth store asks again by itself.
+    window.dispatchEvent(new Event('online'));
+    await vi.waitFor(() => expect(app.loc.pathname).toBe('/'));
+    expect(app.useAuthStore.getState().status).toBe('signed-out');
+    expect(mem.has(keyA)).toBe(false);
+    expect(seen.names).not.toContain('Mine');
+    expect(app.useSyncStore.getState().signIn).toEqual({ message: 'Sign in to open this project' });
+    expect(repo.loadProject).not.toHaveBeenCalled();
+  });
+
+  it('a save that cannot reach the server is offline or an error, never signed out', async () => {
+    copy(keyA, { project: cloudA, activeId: cloudA.boxes[0].id, cloud: link(A, 3), dirty: false });
+    const app = await open(`/p/${A}`);
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
+
+    repo.saveProject.mockResolvedValue({ ok: false, reason: 'offline', status: 0, code: 'NETWORK_ERROR', message: 'Failed to fetch' });
+    app.useProjectStore.getState().setName('Edited');
+    hidePage();
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toMatchObject({ kind: 'offline' }));
+    expect(app.useAuthStore.getState().status).toBe('signed-in');
+    expect(stored(keyA)).toMatchObject({ project: { name: 'Edited' }, dirty: true });
+
+    repo.saveProject.mockResolvedValue({ ok: false, reason: 'error', status: 502, code: 'SERVER_ERROR', message: 'Bad Gateway' });
+    window.dispatchEvent(new Event('online'));
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toMatchObject({ kind: 'error' }));
+    expect(app.useAuthStore.getState().status).toBe('signed-in');
+    expect(app.loc.pathname).toBe(`/p/${A}`);
+    expect(stored(keyA)).toMatchObject({ project: { name: 'Edited' }, dirty: true });
+
+    repo.saveProject.mockResolvedValue({ ok: true, revision: 4 });
+    window.dispatchEvent(new Event('online'));
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
+    expect(stored(keyA)).toMatchObject({ cloud: { revision: 4 }, dirty: false });
+  });
+});
+
 describe('leaving a project', () => {
   async function editAndLeave() {
     copy(keyA, { project: cloudA, activeId: cloudA.boxes[0].id, cloud: link(A, 3), dirty: false });

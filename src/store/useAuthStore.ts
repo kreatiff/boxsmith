@@ -17,7 +17,13 @@ import {
   type AuthUser,
 } from '../cloud/auth';
 
-export type AuthStatus = 'unknown' | 'signed-out' | 'signed-in' | 'recovering';
+/**
+ * - `unknown`: the session has not been checked yet.
+ * - `unreachable`: it was checked, but the server did not answer (no network, a 5xx or a proxy error). Nobody counts as
+ *   signed out: the check is tried again (see checkSession).
+ * - `recovering`: opened from a password reset link.
+ */
+export type AuthStatus = 'unknown' | 'unreachable' | 'signed-out' | 'signed-in' | 'recovering';
 
 export type AuthResult =
   | { ok: true }
@@ -104,6 +110,11 @@ type AuthStore = {
   emailEnabled: boolean;
   turnstileSiteKey: string | null;
   init: () => Promise<void>;
+  /**
+   * Ask the server who is signed in. No answer (see AuthStatus `unreachable`) asks again after 2, 4, 8 … 60 s, and at
+   * once when the browser comes back online. An answer that arrives after a sign-in or sign-out is dropped.
+   */
+  checkSession: () => Promise<void>;
   loadCapabilities: () => Promise<void>;
   signInWithGoogle: () => Promise<AuthResult>;
   sendMagicLink: (email: string, captchaToken?: string) => Promise<AuthResult>;
@@ -121,6 +132,38 @@ type AuthStore = {
 
 let initPromise: Promise<void> | null = null;
 let capabilitiesPromise: Promise<void> | null = null;
+
+/** The session check running now, if any. */
+let checking: Promise<void> | null = null;
+/** The next try of a session check that got no answer. */
+let checkRetry: { timer: ReturnType<typeof setTimeout>; stop: () => void } | null = null;
+let checkAttempts = 0;
+/** Bumped whenever the session becomes known, so an answer to an older check never overrides a sign-in or sign-out. */
+let sessionEpoch = 0;
+
+/**
+ * No answer about the session: no response at all, the server or a proxy failed, or it asked to wait. A server that has
+ * no accounts set up does answer: nobody can be signed in there.
+ */
+const noAnswer = (res: { status: number; code?: string }) =>
+  (res.status === 0 || res.status === 429 || res.status >= 500) &&
+  res.code !== 'AUTH_NOT_CONFIGURED' &&
+  res.code !== 'CLOUD_DISABLED';
+
+function stopCheckRetry() {
+  if (!checkRetry) return;
+  clearTimeout(checkRetry.timer);
+  checkRetry.stop();
+  checkRetry = null;
+}
+
+function retryCheckLater(check: () => void) {
+  stopCheckRetry();
+  const timer = setTimeout(check, Math.min(60_000, 2_000 * 2 ** checkAttempts++));
+  const online = typeof window !== 'undefined' ? window : null;
+  online?.addEventListener('online', check);
+  checkRetry = { timer, stop: () => online?.removeEventListener('online', check) };
+}
 
 /** Where Google and email links bring the user back to; the current page unless set. */
 let returnPath: string | null = null;
@@ -140,128 +183,147 @@ function callbackUrl(extraQuery = 'auth=1'): string {
   return `${location.origin}${returnPath ?? location.pathname}${qs}`;
 }
 
-export const useAuthStore = create<AuthStore>()((set, get) => ({
-  user: null,
-  status: shouldInitAtStartup() ? 'unknown' : 'signed-out',
-  resetToken: null,
-  googleEnabled: true,
-  emailEnabled: true,
-  turnstileSiteKey: TURNSTILE_SITE_KEY,
+export const useAuthStore = create<AuthStore>()((set, get) => {
+  /** The session is known: `user` is signed in, or nobody (null). */
+  const known = (user: AuthUser | null) => {
+    ++sessionEpoch;
+    stopCheckRetry();
+    checkAttempts = 0;
+    setAuthHint(user !== null);
+    set({ user, status: user ? 'signed-in' : 'signed-out', resetToken: null });
+  };
 
-  init: () => {
-    if (initPromise) return initPromise;
-    initPromise = (async () => {
-      const token = readResetTokenFromUrl();
-      if (token) {
+  return {
+    user: null,
+    status: shouldInitAtStartup() ? 'unknown' : 'signed-out',
+    resetToken: null,
+    googleEnabled: true,
+    emailEnabled: true,
+    turnstileSiteKey: TURNSTILE_SITE_KEY,
+
+    init: () => {
+      if (initPromise) return initPromise;
+      initPromise = (async () => {
+        const token = readResetTokenFromUrl();
+        if (token) {
+          stripAuthParamsFromUrl();
+          set({ user: null, status: 'recovering', resetToken: token });
+          return;
+        }
+
+        await get().checkSession();
+      })();
+      return initPromise;
+    },
+
+    checkSession: () => {
+      if (checking) return checking;
+      checking = (async () => {
+        stopCheckRetry();
+        const epoch = sessionEpoch;
+        const res = await getSession();
+        if (epoch !== sessionEpoch) return;
+        if (!res.ok && noAnswer(res)) {
+          // Not an answer: nobody is signed out, the hint stays, and the check runs again.
+          set({ status: 'unreachable' });
+          retryCheckLater(() => void get().checkSession());
+          return;
+        }
         stripAuthParamsFromUrl();
-        set({ user: null, status: 'recovering', resetToken: token });
-        return;
+        known(res.ok && res.data?.user ? res.data.user : null);
+      })().finally(() => {
+        checking = null;
+      });
+      return checking;
+    },
+
+    loadCapabilities: () => {
+      if (capabilitiesPromise) return capabilitiesPromise;
+      capabilitiesPromise = (async () => {
+        const res = await getCapabilities();
+        if (res.ok) {
+          set({
+            googleEnabled: res.data.google,
+            // Servers from before the flag existed always tried to send.
+            emailEnabled: res.data.email !== false,
+            turnstileSiteKey: res.data.turnstileSiteKey || TURNSTILE_SITE_KEY,
+          });
+        }
+      })();
+      return capabilitiesPromise;
+    },
+
+    signInWithGoogle: async () => {
+      const res = await apiSignInWithGoogle(callbackUrl('auth=1'));
+      if (!res.ok) return mapAuthError(res);
+      if (res.data.url && typeof location !== 'undefined') {
+        location.assign(res.data.url);
       }
+      return { ok: true };
+    },
 
-      const res = await getSession();
-      stripAuthParamsFromUrl();
-      if (res.ok && res.data?.user) {
-        setAuthHint(true);
-        set({ user: res.data.user, status: 'signed-in', resetToken: null });
-      } else {
-        setAuthHint(false);
-        set({ user: null, status: 'signed-out', resetToken: null });
-      }
-    })();
-    return initPromise;
-  },
+    sendMagicLink: async (email, captchaToken) => {
+      const res = await signInWithMagicLink(email, callbackUrl('auth=1'), captchaToken);
+      return res.ok ? { ok: true } : mapAuthError(res);
+    },
 
-  loadCapabilities: () => {
-    if (capabilitiesPromise) return capabilitiesPromise;
-    capabilitiesPromise = (async () => {
-      const res = await getCapabilities();
-      if (res.ok) {
-        set({
-          googleEnabled: res.data.google,
-          // Servers from before the flag existed always tried to send.
-          emailEnabled: res.data.email !== false,
-          turnstileSiteKey: res.data.turnstileSiteKey || TURNSTILE_SITE_KEY,
-        });
-      }
-    })();
-    return capabilitiesPromise;
-  },
+    signUp: async (email, password, captchaToken) => {
+      const name = email.split('@')[0]?.trim() || 'Maker';
+      const res = await signUpWithEmail(email, password, name, callbackUrl('auth=1'), captchaToken);
+      if (!res.ok) return mapAuthError(res);
+      // When email verification is disabled (e.g. local dev) Better Auth signs the user in immediately.
+      const sess = await getSession();
+      if (sess.ok && sess.data?.user) known(sess.data.user);
+      return { ok: true };
+    },
 
-  signInWithGoogle: async () => {
-    const res = await apiSignInWithGoogle(callbackUrl('auth=1'));
-    if (!res.ok) return mapAuthError(res);
-    if (res.data.url && typeof location !== 'undefined') {
-      location.assign(res.data.url);
-    }
-    return { ok: true };
-  },
+    signInWithPassword: async (email, password, captchaToken) => {
+      const res = await signInWithEmail(email, password, callbackUrl('auth=1'), captchaToken);
+      if (!res.ok) return mapAuthError(res);
+      known(res.data.user);
+      return { ok: true };
+    },
 
-  sendMagicLink: async (email, captchaToken) => {
-    const res = await signInWithMagicLink(email, callbackUrl('auth=1'), captchaToken);
-    return res.ok ? { ok: true } : mapAuthError(res);
-  },
+    resendConfirmation: async (email, captchaToken) => {
+      const res = await sendVerificationEmail(email, callbackUrl('auth=1'), captchaToken);
+      return res.ok ? { ok: true } : mapAuthError(res);
+    },
 
-  signUp: async (email, password, captchaToken) => {
-    const name = email.split('@')[0]?.trim() || 'Maker';
-    const res = await signUpWithEmail(email, password, name, callbackUrl('auth=1'), captchaToken);
-    if (!res.ok) return mapAuthError(res);
-    // When email verification is disabled (e.g. local dev) Better Auth signs the user in immediately.
-    const sess = await getSession();
-    if (sess.ok && sess.data?.user) {
-      setAuthHint(true);
-      set({ user: sess.data.user, status: 'signed-in', resetToken: null });
-    }
-    return { ok: true };
-  },
+    sendPasswordReset: async (email, captchaToken) => {
+      const res = await requestPasswordReset(email, `${location.origin}/?reset=1`, captchaToken);
+      return res.ok ? { ok: true } : mapAuthError(res);
+    },
 
-  signInWithPassword: async (email, password, captchaToken) => {
-    const res = await signInWithEmail(email, password, callbackUrl('auth=1'), captchaToken);
-    if (!res.ok) return mapAuthError(res);
-    setAuthHint(true);
-    set({ user: res.data.user, status: 'signed-in', resetToken: null });
-    return { ok: true };
-  },
+    resetPasswordWithToken: async (newPassword) => {
+      const token = get().resetToken;
+      if (!token) return { ok: false, message: 'That reset link has expired. Request a new one' };
+      const res = await resetPassword(newPassword, token);
+      if (!res.ok) return mapAuthError(res);
+      set({ resetToken: null, status: get().user ? 'signed-in' : 'signed-out' });
+      return { ok: true };
+    },
 
-  resendConfirmation: async (email, captchaToken) => {
-    const res = await sendVerificationEmail(email, callbackUrl('auth=1'), captchaToken);
-    return res.ok ? { ok: true } : mapAuthError(res);
-  },
+    changePassword: async (currentPassword, newPassword) => {
+      const res = await changePassword(currentPassword, newPassword);
+      return res.ok ? { ok: true } : mapAuthError(res);
+    },
 
-  sendPasswordReset: async (email, captchaToken) => {
-    const res = await requestPasswordReset(email, `${location.origin}/?reset=1`, captchaToken);
-    return res.ok ? { ok: true } : mapAuthError(res);
-  },
+    signOut: async () => {
+      if (beforeSignOut && !(await beforeSignOut())) return;
+      await apiSignOut();
+      known(null);
+    },
 
-  resetPasswordWithToken: async (newPassword) => {
-    const token = get().resetToken;
-    if (!token) return { ok: false, message: 'That reset link has expired. Request a new one' };
-    const res = await resetPassword(newPassword, token);
-    if (!res.ok) return mapAuthError(res);
-    set({ resetToken: null, status: get().user ? 'signed-in' : 'signed-out' });
-    return { ok: true };
-  },
-
-  changePassword: async (currentPassword, newPassword) => {
-    const res = await changePassword(currentPassword, newPassword);
-    return res.ok ? { ok: true } : mapAuthError(res);
-  },
-
-  signOut: async () => {
-    if (beforeSignOut && !(await beforeSignOut())) return;
-    await apiSignOut();
-    setAuthHint(false);
-    set({ user: null, status: 'signed-out', resetToken: null });
-  },
-
-  sessionEnded: () => {
-    setAuthHint(false);
-    set({ user: null, status: 'signed-out', resetToken: null });
-  },
-}));
+    sessionEnded: () => known(null),
+  };
+});
 
 export function resetAuthStoreForTests(): void {
   initPromise = null;
   capabilitiesPromise = null;
+  checking = null;
+  stopCheckRetry();
+  checkAttempts = 0;
   returnPath = null;
   beforeSignOut = null;
   useAuthStore.setState({

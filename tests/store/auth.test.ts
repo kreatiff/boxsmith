@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AuthCapabilities, AuthUser } from '../../src/cloud/auth';
+import type { ApiResponse, AuthCapabilities, AuthUser } from '../../src/cloud/auth';
 
 const mockApi = vi.hoisted(() => ({
-  getSession: vi.fn(async () => ({ ok: true as const, data: null as { session: unknown; user: AuthUser } | null })),
+  getSession: vi.fn(async (): Promise<ApiResponse<{ session: unknown; user: AuthUser } | null>> => ({ ok: true, data: null })),
   getCapabilities: vi.fn(async () => ({
     ok: true as const,
     data: { enabled: true, google: false, turnstileSiteKey: 'ts-live', email: true } as AuthCapabilities,
@@ -287,5 +287,94 @@ describe('useAuthStore', () => {
 
     await useAuthStore.getState().changePassword('Boxsmith1234', 'Boxsmith5678');
     expect(mockApi.changePassword).toHaveBeenCalledWith('Boxsmith1234', 'Boxsmith5678');
+  });
+});
+
+describe('when the session cannot be checked', () => {
+  const user: AuthUser = { id: 'u1', email: 'maker@example.test', name: 'Maker' };
+  const noNetwork = { ok: false as const, status: 0, code: 'NETWORK_ERROR', message: 'Failed to fetch' };
+  const badGateway = { ok: false as const, status: 502, code: 'SERVER_ERROR', message: 'Bad Gateway' };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // Something to listen on for `online`.
+    vi.stubGlobal('window', new EventTarget());
+  });
+
+  afterEach(() => {
+    resetAuthStoreForTests();
+    vi.useRealTimers();
+  });
+
+  it('does not sign out on a network error, and asks again with backoff', async () => {
+    const { loc } = stubBrowserUrl('https://boxsmith.1pod.top/p/abc?auth=1');
+    mockApi.getSession.mockResolvedValueOnce(noNetwork).mockResolvedValueOnce(noNetwork);
+    await useAuthStore.getState().init();
+    expect(useAuthStore.getState().status).toBe('unreachable');
+    expect(useAuthStore.getState().user).toBeNull();
+    // The hint that someone is signed in on this browser stays, and so does the sign-in link's marker.
+    expect(mockApi.setAuthHint).not.toHaveBeenCalled();
+    expect(loc.search).toBe('?auth=1');
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(mockApi.getSession).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mockApi.getSession).toHaveBeenCalledTimes(2);
+    expect(useAuthStore.getState().status).toBe('unreachable');
+
+    // Then 4 s: the server answers, and the user is signed in.
+    mockApi.getSession.mockResolvedValueOnce({ ok: true, data: { session: {}, user } });
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(mockApi.getSession).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(mockApi.getSession).toHaveBeenCalledTimes(3);
+    expect(useAuthStore.getState().status).toBe('signed-in');
+    expect(useAuthStore.getState().user).toEqual(user);
+    expect(loc.search).toBe('');
+
+    // Known now: no more tries.
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(mockApi.getSession).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not sign out on a 502, and asks again as soon as the browser is online', async () => {
+    mockApi.getSession.mockResolvedValueOnce(badGateway);
+    await useAuthStore.getState().init();
+    expect(useAuthStore.getState().status).toBe('unreachable');
+    expect(mockApi.setAuthHint).not.toHaveBeenCalled();
+
+    // The answer this time is "nobody": that is signed out.
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockApi.getSession).toHaveBeenCalledTimes(2);
+    expect(useAuthStore.getState().status).toBe('signed-out');
+    expect(mockApi.setAuthHint).toHaveBeenCalledWith(false);
+
+    window.dispatchEvent(new Event('online'));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(mockApi.getSession).toHaveBeenCalledTimes(2);
+  });
+
+  it('counts a server without accounts as an answer', async () => {
+    mockApi.getSession.mockResolvedValueOnce({ ok: false, status: 503, code: 'AUTH_NOT_CONFIGURED', message: 'Not configured' });
+    await useAuthStore.getState().init();
+    expect(useAuthStore.getState().status).toBe('signed-out');
+  });
+
+  it('keeps a sign-in made while a check is still waiting for its answer', async () => {
+    mockApi.getSession.mockResolvedValueOnce(noNetwork);
+    await useAuthStore.getState().init();
+    let answer!: (r: { ok: true; data: null }) => void;
+    mockApi.getSession.mockImplementationOnce(() => new Promise((r) => (answer = r)));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(mockApi.getSession).toHaveBeenCalledTimes(2);
+
+    await useAuthStore.getState().signInWithPassword('maker@example.test', 'not-a-real-password');
+    expect(useAuthStore.getState().status).toBe('signed-in');
+    answer({ ok: true, data: null });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useAuthStore.getState().status).toBe('signed-in');
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(mockApi.getSession).toHaveBeenCalledTimes(2);
   });
 });

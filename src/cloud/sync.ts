@@ -176,6 +176,15 @@ function reconcile() {
     useSyncStore.setState({ status: { kind: 'loading' }, gate: { kind: 'loading' } });
     return;
   }
+  if (auth === 'unreachable') {
+    // The session could not be checked: nobody is known to be signed out, so any copy here stays, unseen, until the
+    // check answers (the auth store keeps trying; "Try again" tries now).
+    useSyncStore.setState({
+      status: { kind: 'loading' },
+      gate: { kind: 'failed', message: 'Can’t reach the server. The project opens once it answers.', retry: true },
+    });
+    return;
+  }
   if (auth === 'signed-out' || !user) {
     // The owner's session ran out with unsaved changes on screen: stay, the status line offers to sign in.
     if (active?.expired) return;
@@ -268,10 +277,12 @@ function sessionRanOut(a: Active) {
   useAuthStore.getState().sessionEnded();
 }
 
-/** Load again now (the gate's "Try again"). */
+/** Load again now (the gate's "Try again"), or check the session again when that is what got no answer. */
 export function retryLoad() {
   const route = currentRoute();
-  if (route.kind === 'cloud' && active?.id === route.id) void openCloud(route.id, active.ownerId);
+  if (route.kind !== 'cloud') return;
+  if (useAuthStore.getState().status === 'unreachable') void useAuthStore.getState().checkSession();
+  else if (active?.id === route.id) void openCloud(route.id, active.ownerId);
 }
 
 /** The project is not in the account (deleted, or another account's). */
@@ -477,7 +488,8 @@ let started = false;
 export function startCloudSync(): void {
   if (started) return;
   started = true;
-  // Google, magic links and email confirmation come back with `?auth=1`; init() removes it once the session is known.
+  // Google, magic links and email confirmation come back with `?auth=1`; the session check removes it once the session
+  // is known (a check that got no answer leaves it, and the next one tries again).
   const fromAuthLink = new URLSearchParams(location.search).has('auth');
   let status: AuthStatus = useAuthStore.getState().status;
   let userId = signedInUser();
@@ -491,7 +503,8 @@ export function startCloudSync(): void {
       // Copies of any other account (signed in on this browser before) go before anything can show them.
       const owner = userId;
       dropCloudCopies((c) => c.ownerId !== owner);
-      onSignedIn(prev === 'signed-out' || (prev === 'unknown' && fromAuthLink));
+      // A session check that answers late (after `unreachable`) is no sign-in, unless the page came from a sign-in link.
+      onSignedIn(prev === 'signed-out' || ((prev === 'unknown' || prev === 'unreachable') && fromAuthLink));
     }
     reconcile();
   });
