@@ -175,12 +175,25 @@ function isProjectLimitError(e: unknown): boolean {
 
 async function listProjects(env: WorkerEnv, owner: string): Promise<Response> {
   const { results } = await env.DB.prepare(
-    `SELECT id, name, box_count AS boxCount, updated_at AS updatedAt, share_id AS shareId
+    `SELECT id, name, box_count AS boxCount, updated_at AS updatedAt, share_id AS shareId,
+            json_extract(doc, '$.boxes[0].params') AS firstBoxParams
      FROM projects WHERE owner_id = ? ORDER BY updated_at DESC`,
   )
     .bind(owner)
-    .all();
-  return json({ projects: results });
+    .all<{ id: string; name: string; boxCount: number; updatedAt: string; shareId: string | null; firstBoxParams: string | null }>();
+
+  const projects = results.map(({ firstBoxParams, ...rest }) => {
+    let parsed: unknown = null;
+    if (typeof firstBoxParams === 'string') {
+      try {
+        parsed = JSON.parse(firstBoxParams);
+      } catch {
+        parsed = null;
+      }
+    }
+    return { ...rest, firstBoxParams: parsed };
+  });
+  return json({ projects });
 }
 
 async function getProject(env: WorkerEnv, owner: string, id: string): Promise<Response> {

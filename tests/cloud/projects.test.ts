@@ -182,9 +182,20 @@ describe('loadShared', () => {
 
 describe('list, create, delete and share', () => {
   it('lists summaries', async () => {
-    const summary = { id: 'p-1', name: 'Workshop', boxCount: 1, updatedAt: 't', shareId: null };
-    fetchMock.mockResolvedValueOnce(json(200, { projects: [{ ...summary, extra: 'dropped' }, { ...summary, id: 'p-2', shareId: 's-2' }] }));
-    expect(await repo.listProjects()).toEqual([summary, { ...summary, id: 'p-2', shareId: 's-2' }]);
+    const firstBoxParams = project.boxes[0].params;
+    const summary = { id: 'p-1', name: 'Workshop', boxCount: 1, updatedAt: 't', shareId: null, firstBoxParams };
+    fetchMock.mockResolvedValueOnce(
+      json(200, {
+        projects: [
+          { ...summary, firstBoxParams: { width: firstBoxParams.width }, extra: 'dropped' },
+          { id: 'p-2', name: 'Workshop', boxCount: 1, updatedAt: 't', shareId: 's-2' },
+        ],
+      }),
+    );
+    expect(await repo.listProjects()).toEqual([
+      summary,
+      { id: 'p-2', name: 'Workshop', boxCount: 1, updatedAt: 't', shareId: 's-2', firstBoxParams: null },
+    ]);
     expect(lastCall().init.method ?? 'GET').toBe('GET');
 
     fetchMock.mockResolvedValueOnce(json(401, { code: 'UNAUTHORIZED', message: 'Sign in' }));

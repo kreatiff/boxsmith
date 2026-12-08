@@ -1,4 +1,5 @@
 import { isNewerFormat, parseProject, type Project } from '../model/project';
+import { parseParams, type BoxParams } from '../model/schema';
 import { apiFetch, type ApiResult } from './http';
 
 /**
@@ -18,7 +19,14 @@ import { apiFetch, type ApiResult } from './http';
  * - `deleteProject` treats 404 as done: the project is gone either way.
  */
 
-export type CloudSummary = { id: string; name: string; boxCount: number; updatedAt: string; shareId: string | null };
+export type CloudSummary = {
+  id: string;
+  name: string;
+  boxCount: number;
+  updatedAt: string;
+  shareId: string | null;
+  firstBoxParams: BoxParams | null;
+};
 
 export type SaveResult =
   | { ok: true; revision: number }
@@ -61,14 +69,15 @@ const fieldsOf = (r: Success): Fields => (isRecord(r.data) ? r.data : {});
 const toError = (r: Failure) => new CloudError(r.status, r.code, r.message, r.offline);
 const badResponse = (r: Success) => new CloudError(r.status, 'BAD_RESPONSE', BAD_RESPONSE_MESSAGE);
 
-function isSummary(v: unknown): v is CloudSummary {
+function isSummary(v: unknown): v is Record<string, unknown> {
   return (
     isRecord(v) &&
     isString(v.id) &&
     isString(v.name) &&
     typeof v.boxCount === 'number' &&
     isString(v.updatedAt) &&
-    isShareId(v.shareId)
+    isShareId(v.shareId) &&
+    (v.firstBoxParams === undefined || v.firstBoxParams === null || isRecord(v.firstBoxParams))
   );
 }
 
@@ -91,7 +100,14 @@ export async function listProjects(): Promise<CloudSummary[]> {
   if (!r.ok) throw toError(r);
   const { projects } = fieldsOf(r);
   if (!Array.isArray(projects) || !projects.every(isSummary)) throw badResponse(r);
-  return projects.map(({ id, name, boxCount, updatedAt, shareId }) => ({ id, name, boxCount, updatedAt, shareId }));
+  return projects.map((v) => ({
+    id: v.id as string,
+    name: v.name as string,
+    boxCount: v.boxCount as number,
+    updatedAt: v.updatedAt as string,
+    shareId: v.shareId as string | null,
+    firstBoxParams: isRecord(v.firstBoxParams) ? parseParams(v.firstBoxParams) : null,
+  }));
 }
 
 export async function loadProject(id: string): Promise<{ project: Project; revision: number; shareId: string | null } | null> {

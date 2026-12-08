@@ -3,6 +3,7 @@ import { CLOUD_ENABLED } from '../../cloud/auth';
 import { closeSignIn, useSyncStore } from '../../cloud/sync';
 import { useAuthStore } from '../../store/useAuthStore';
 import { NewPasswordDialog } from './NewPasswordDialog';
+import { ProjectsDialog } from './ProjectsDialog';
 import { SignInDialog } from './SignInDialog';
 
 function safeAvatarUrl(raw: unknown): string | null {
@@ -24,6 +25,7 @@ export function AccountMenu() {
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [signInOpen, setSignInOpen] = useState(false);
+  const [projectsOpen, setProjectsOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
 
@@ -87,6 +89,16 @@ export function AccountMenu() {
                 role="menuitem"
                 onClick={() => {
                   setMenuOpen(false);
+                  setProjectsOpen(true);
+                }}
+              >
+                My projects
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
                   setChangePasswordOpen(true);
                 }}
               >
@@ -112,6 +124,7 @@ export function AccountMenu() {
       )}
 
       <SignInDialog open={signInOpen || signInRequest !== null} message={signInRequest?.message} onClose={closeSignInDialog} />
+      <ProjectsDialog open={projectsOpen} onClose={() => setProjectsOpen(false)} />
       <NewPasswordDialog
         open={recovering || changePasswordOpen}
         mode={recovering ? 'recover' : 'change'}

@@ -142,7 +142,16 @@ describe('create, list and load', () => {
     const list = await call(env, '/api/projects', { cookie: alice.cookie });
     expect(list.status).toBe(200);
     expect(await list.json()).toEqual({
-      projects: [{ id: created.id, name: 'Bits and bobs', boxCount: 2, updatedAt: created.updatedAt, shareId: null }],
+      projects: [
+        {
+          id: created.id,
+          name: 'Bits and bobs',
+          boxCount: 2,
+          updatedAt: created.updatedAt,
+          shareId: null,
+          firstBoxParams: parseProject(sampleDoc)!.boxes[0].params,
+        },
+      ],
     });
 
     const load = await call(env, `/api/projects/${created.id}`, { cookie: alice.cookie });
