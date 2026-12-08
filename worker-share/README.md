@@ -8,13 +8,14 @@ Tiny Cloudflare Worker + R2 bucket behind the "Open in Bambu Studio" button. A s
 cd worker-share
 npx wrangler r2 bucket create boxsmith-share
 # edit ALLOWED_ORIGINS in wrangler.toml to include your Boxsmith origin
-npx wrangler deploy
+# -c is required: without it wrangler finds the site's ../wrangler.jsonc first and deploys that instead
+npx wrangler deploy -c wrangler.toml
 ```
 
 Then build Boxsmith with the Worker's URL:
 
 ```sh
-VITE_SHARE_ENDPOINT=https://boxsmith-share.<you>.workers.dev npm run build
+VITE_SHARE_ENDPOINT=https://boxsmith-share.1pod.top npm run build
 ```
 
 Without `VITE_SHARE_ENDPOINT` the button is hidden. For local dev, put it in `.env.local`.
