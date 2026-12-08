@@ -13,6 +13,7 @@ import { THEMES } from './themes';
 import { downloadBlob, exportFilename, projectFilename } from '../export/download';
 import { SHARE_ENDPOINT, SLICERS, launchSlicer, uploadForSlicer, type Slicer } from '../export/openInSlicer';
 import { OpenInSlicer } from './OpenInSlicer';
+import { AccountMenu } from './account/AccountMenu';
 import type { BuildResult } from '../geometry/assemble';
 
 export function Toolbar() {
@@ -167,6 +168,7 @@ export function Toolbar() {
         {result?.lid && <button className="ghost" onClick={exportLidStl} disabled={busy}>Lid STL</button>}
         {SHARE_ENDPOINT && <OpenInSlicer onOpen={openInSlicer} disabled={!result || busy} />}
         <button className="primary" onClick={export3mf} disabled={!result || busy}>Export 3MF</button>
+        <AccountMenu />
       </div>
       {toast && <div className="toast" role="status">{toast}</div>}
     </header>

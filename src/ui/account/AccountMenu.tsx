@@ -1,0 +1,119 @@
+import { useEffect, useRef, useState } from 'react';
+import { CLOUD_ENABLED } from '../../cloud/supabase';
+import { useAuthStore } from '../../store/useAuthStore';
+import { NewPasswordDialog } from './NewPasswordDialog';
+import { SignInDialog } from './SignInDialog';
+
+function safeAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function AccountMenu() {
+  const user = useAuthStore((s) => s.user);
+  const status = useAuthStore((s) => s.status);
+  const signOut = useAuthStore((s) => s.signOut);
+
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [signInOpen, setSignInOpen] = useState(false);
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (!wrapRef.current?.contains(e.target as Node)) setMenuOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!user) setMenuOpen(false);
+  }, [user]);
+
+  if (!CLOUD_ENABLED) return null;
+
+  const recovering = status === 'recovering';
+  const avatarUrl = safeAvatarUrl(user?.user_metadata?.avatar_url);
+  const label = (user?.email || (user?.user_metadata?.full_name as string | undefined) || '?').trim();
+  const initial = (label[0] || '?').toUpperCase();
+
+  return (
+    <>
+      {user ? (
+        <div className="account-wrap" ref={wrapRef}>
+          <button
+            type="button"
+            className="ghost account-btn"
+            aria-label="Account menu"
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((o) => !o)}
+          >
+            {avatarUrl ? (
+              <img className="account-avatar" src={avatarUrl} alt="" referrerPolicy="no-referrer" />
+            ) : (
+              <span className="account-initial" aria-hidden>
+                {initial}
+              </span>
+            )}
+          </button>
+          {menuOpen && (
+            <div className="split-menu account-menu" role="menu">
+              {user.email && <div className="account-email">{user.email}</div>}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setChangePasswordOpen(true);
+                }}
+              >
+                Change password
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  void signOut();
+                }}
+              >
+                Sign out
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <button type="button" className="ghost" onClick={() => setSignInOpen(true)}>
+          Sign in
+        </button>
+      )}
+
+      <SignInDialog open={signInOpen} onClose={() => setSignInOpen(false)} />
+      <NewPasswordDialog
+        open={recovering || changePasswordOpen}
+        title={recovering ? 'Set a new password' : 'Change password'}
+        onClose={() => {
+          setChangePasswordOpen(false);
+          if (recovering) {
+            useAuthStore.setState((s) => ({ status: s.user ? 'signed-in' : 'signed-out' }));
+          }
+        }}
+      />
+    </>
+  );
+}
