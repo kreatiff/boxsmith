@@ -78,7 +78,7 @@ Browser: boxsmith.1pod.top (Workers Assets + Worker API)
 | `src/ui/account/ProjectsDialog.tsx` | create (P3) | My projects list with client-drawn footprints |
 | `src/history/rules.ts`, `describe.ts`, `store.ts`, `localStore.ts`, `cloudStore.ts`, `recorder.ts` | create (P3b) | box version snapshots, retention, change summaries, IndexedDB/D1 storage |
 | `src/ui/history/HistoryPanel.tsx`, `VersionBanner.tsx` | create (P3b) | version list, preview, restore |
-| `migrations/0002_box_versions.sql` | create (P3b) | `box_versions` table in D1 |
+| `migrations/0003_box_versions.sql` | create (P3b) | `box_versions` table in D1 |
 | `src/model/fit.ts` | create (P4) | rounded-rect signed distance, compartments, headroom |
 | `src/model/compat.ts` | create (P4) | `checkProject()`, `applyFix()`, "add matching box" helpers |
 | `src/ui/project/IssuesPanel.tsx` | create (P4) | issues list + Fix buttons; badges on box chips |
@@ -708,7 +708,24 @@ Apply locally and remotely with `npx wrangler d1 migrations apply boxsmith --loc
 
 ## Phase 3: Cloud save and My projects (task level)
 
+### Task 3.0: Auth hardening (found while reviewing Phase 2)
+
+- **Rate limiting is off in production.** Better Auth enables its limiter only when `NODE_ENV === 'production'` (`create-context.mjs`: `enabled: options.rateLimit?.enabled ?? isProduction`). A Worker has no `NODE_ENV`, and the default `memory` storage is per isolate anyway. Configure:
+  - `rateLimit: { enabled: true, storage: 'database', window: 60, max: 100, customRules: { '/sign-in/email': { window: 60, max: 5 }, '/sign-up/email': { window: 60, max: 3 }, '/sign-in/magic-link': { window: 60, max: 3 }, '/request-password-reset': { window: 60, max: 3 }, '/send-verification-email': { window: 60, max: 3 } } }`.
+  - `advanced.ipAddress.ipAddressHeaders: ['cf-connecting-ip']`. Cloudflare sets this header and clients cannot spoof it.
+  - Add the migration `migrations/0002_rate_limit.sql` with Better Auth's `rateLimit` table. Take the exact columns from Better Auth's own schema (`getAuthTables` in `node_modules/better-auth`), don't guess them.
+  - Box versions move to `0003_box_versions.sql`.
+- **Trusted origins:** production trusts only `https://boxsmith.1pod.top`, plus the request's own origin when that is the base URL. Trust the localhost origins only when the base URL's host is `localhost` or `127.0.0.1` (that is, under `wrangler dev`).
+- **Tests:** a limited route returns 429 after its quota (`TOO_MANY_REQUESTS`, which the client already maps); a production base URL rejects an `Origin: http://localhost:5173` POST; the dev flow (vite proxy → `wrangler dev`) still works.
+
 ### Task 3.1: Worker routes and repository (`worker/projects.ts` + `src/cloud/projects.ts`)
+
+Additions decided while catching up (2026-12-09):
+- **Validate docs on the server.** The Worker runs the shared `parseProject` (from `src/model/project.ts`) on every write. It rejects null (400) and stores the *parsed* doc, so stored docs are always valid and never newer than the code. The `name` column comes from the parsed doc's name; the client never sends it separately.
+- The server generates `id` and `share_id` with `crypto.randomUUID()`.
+- Reject bodies over 300 KB with 413 before parsing.
+- State-changing methods (`POST`, `PUT`, `DELETE`) require an `Origin` header that is a trusted origin; anything else gets 403. This is defence in depth on top of the `SameSite=Lax` cookie.
+- **Tests use real SQL.** `tests/worker/d1.ts` is a small D1 shim over `node:sqlite` (Node 24 ships SQLite 3.51). It applies `migrations/*.sql` in order with `PRAGMA foreign_keys = ON`, which D1 also enforces. Then test owner isolation, conflicts, the 500 cap, cascades on user delete, and the anonymous shared read against it.
 
 Worker routes (all authenticated via Better Auth session except `GET /api/shared/:shareId`; every query filters by `owner_id = user.id`):
 - `GET /api/projects` → `SELECT id, name, box_count, updated_at, share_id FROM projects WHERE owner_id = ? ORDER BY updated_at DESC`
@@ -823,7 +840,7 @@ export function versionStore(): VersionStore;   // cloud store when the project 
 - **Moving to the account:** "Save to account" (Phase 3, Task 3.2) also uploads the local project's versions (bulk insert, 100 per request), then deletes them locally.
 - **Removing** a box calls `removeBox`. "Copy as new box" creates a new box with a fresh id and an empty history.
 
-Migration `migrations/0002_box_versions.sql` (D1 SQLite):
+Migration `migrations/0003_box_versions.sql` (D1 SQLite):
 
 ```sql
 CREATE TABLE IF NOT EXISTS "box_versions" (
@@ -1023,7 +1040,7 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 ## Implementation log (2026-12-08 – 2026-12-09)
 
 - **Branch:** `projects-phase-1`
-- **Status:** Phase 1 complete · Phase 2 complete · Phase 3 next
+- **Status:** Phase 1 complete · Phase 2 complete · Phase 3 in progress (Task 3.0 hardening added after reviewing Phase 2)
 
 ### Phase 1 completed (`5aa4e74`..`0dc9d76`)
 - `src/model/project.ts` & `tests/model/project.test.ts`: Zod `ProjectSchema` (`PROJECT_FORMAT = 2`, `MAX_BOXES = 50`), `parseProject` wrapping bare params and format-1 3MF `design.json`, `isNewerFormat` guard, control-char/lone-surrogate stripping in `cutName`.
