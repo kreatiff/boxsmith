@@ -57,6 +57,10 @@ export function mapAuthError(err: AuthErrorLike): Exclude<AuthResult, { ok: true
       return { ok: false, code, message: 'That reset link has expired. Request a new one' };
     case 'AUTH_NOT_CONFIGURED':
       return { ok: false, code, message: 'Accounts are not configured on this server yet' };
+    case 'EMAIL_NOT_CONFIGURED':
+      return { ok: false, code, message: 'This server cannot send email yet. Try another way to sign in' };
+    case 'SERVER_ERROR':
+      return { ok: false, code, message: 'The server ran into a problem. Please try again in a moment' };
     case 'NETWORK_ERROR':
       return { ok: false, code, message: 'Could not reach the server. Check your connection' };
     default:

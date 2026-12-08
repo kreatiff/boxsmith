@@ -1062,12 +1062,13 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 - Browser E2E checks against `http://localhost:5173/` (`vite` + `wrangler dev` + local D1): verified Phase 1 project/chip/undo/share-link persistence flows and Phase 2 signed-out zero-auth-call startup, account creation, `HttpOnly` cookie persistence across reload, password change, sign-out, error mapping, and sign-in with 0 console/page errors.
 
 ### Remaining setup before production `npm run deploy`
-- Remote D1 (`boxsmith`) is already migrated; set these Wrangler secrets before deploying to `boxsmith.1pod.top`:
+- Apply `migrations/0002_rate_limit.sql` to the remote D1 before deploying Task 3.0 (`npx wrangler d1 migrations apply boxsmith --remote`); it is applied locally. Without the `rateLimit` table every `/api/auth/*` request fails.
+- Set these Wrangler secrets before deploying to `boxsmith.1pod.top`:
   - `BETTER_AUTH_SECRET` (required)
-  - `RESEND_API_KEY` and optional `EMAIL_FROM` (for verification, magic links, and password resets; needs SPF/DKIM on `1pod.top`)
+  - `RESEND_API_KEY` and optional `EMAIL_FROM` (for verification, magic links, and password resets; needs SPF/DKIM on `1pod.top`). Without it, email fails closed outside local dev: magic-link and verification requests return `503 EMAIL_NOT_CONFIGURED`, reset requests silently send nothing, and no link is logged.
   - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (optional; callback `https://boxsmith.1pod.top/api/auth/callback/google`)
   - `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` (optional bot protection)
-- Local dev runs both servers together (`npm run dev:api` and `npm run dev`) using gitignored `.dev.vars` (`REQUIRE_EMAIL_VERIFICATION=false` for local testing without an inbox).
+- Local dev runs both servers together (`npm run dev:api` and `npm run dev`) using gitignored `.dev.vars` (`REQUIRE_EMAIL_VERIFICATION=false` for local testing without an inbox). `dev:api` passes `--infer-origin-from-routes=false`: otherwise `wrangler dev` rewrites `request.url` to the custom-domain route (`http://boxsmith.1pod.top`), the Worker no longer looks local, and the localhost origins are not trusted.
 
 ## Rollout and verification checklist
 

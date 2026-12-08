@@ -21,6 +21,13 @@ export type ApiResponse<T> =
   | { ok: true; data: T }
   | { ok: false; code?: string; message?: string; status: number };
 
+/** Codes for error responses that carry none (e.g. a 429 or a bare 500 from Cloudflare or Better Auth). */
+export function fallbackErrorCode(status: number): string | undefined {
+  if (status === 429) return 'TOO_MANY_REQUESTS';
+  if (status >= 500) return 'SERVER_ERROR';
+  return undefined;
+}
+
 async function api<T>(path: string, init: RequestInit = {}, captchaToken?: string): Promise<ApiResponse<T>> {
   if (!CLOUD_ENABLED) {
     return { ok: false, status: 503, code: 'CLOUD_DISABLED', message: 'Cloud saving is not configured' };
@@ -48,7 +55,7 @@ async function api<T>(path: string, init: RequestInit = {}, captchaToken?: strin
       return {
         ok: false,
         status: res.status,
-        code: typeof parsed?.code === 'string' ? parsed.code : undefined,
+        code: typeof parsed?.code === 'string' ? parsed.code : fallbackErrorCode(res.status),
         message: typeof parsed?.message === 'string' ? parsed.message : res.statusText || 'Request failed',
       };
     }

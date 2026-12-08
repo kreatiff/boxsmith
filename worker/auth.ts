@@ -1,14 +1,24 @@
 import { betterAuth } from 'better-auth';
+import { APIError } from 'better-auth/api';
 import { captcha, magicLink } from 'better-auth/plugins';
-import { sendAuthEmail } from './email';
+import { EmailNotConfiguredError, sendAuthEmail, type EmailMessage } from './email';
 import type { WorkerEnv } from './env';
+import { isLocalDev, resolveBaseURL, trustedOrigins } from './origins';
 
-export const TRUSTED_ORIGINS = [
-  'https://boxsmith.1pod.top',
-  'http://localhost:5173',
-  'http://localhost:5179',
-  'http://127.0.0.1:8787',
-];
+/** Per IP and path, stored in D1 (`rateLimit` table, migrations/0002) so every isolate shares the counts. */
+export const RATE_LIMIT = {
+  enabled: true,
+  storage: 'database',
+  window: 60,
+  max: 100,
+  customRules: {
+    '/sign-in/email': { window: 60, max: 5 },
+    '/sign-up/email': { window: 60, max: 3 },
+    '/sign-in/magic-link': { window: 60, max: 3 },
+    '/request-password-reset': { window: 60, max: 3 },
+    '/send-verification-email': { window: 60, max: 3 },
+  },
+} as const;
 
 export function validatePasswordStrength(password: string): boolean {
   return password.length >= 10 && /[A-Za-z]/.test(password) && /\d/.test(password);
@@ -26,7 +36,24 @@ function emailLinkBody(heading: string, cta: string, url: string) {
 }
 
 export function createAuth(env: WorkerEnv, requestUrl: string) {
-  const baseURL = env.BETTER_AUTH_URL || new URL(requestUrl).origin;
+  const baseURL = resolveBaseURL(env, requestUrl);
+  const localDev = isLocalDev(baseURL);
+  /**
+   * A missing email key becomes a coded 503 instead of a bare 500. Better Auth awaits the magic-link and
+   * send-verification-email sends, so those requests fail with this code; the password-reset send (and the
+   * verification email on sign-up) runs as a background task whose error it logs and swallows, so the response does
+   * not reveal whether an account exists. No link is logged either way.
+   */
+  const deliver = async (msg: EmailMessage) => {
+    try {
+      await sendAuthEmail(env, msg, { localDev });
+    } catch (e) {
+      if (e instanceof EmailNotConfiguredError) {
+        throw APIError.fromStatus('SERVICE_UNAVAILABLE', { code: 'EMAIL_NOT_CONFIGURED', message: e.message });
+      }
+      throw e;
+    }
+  };
   const google =
     env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET
       ? {
@@ -41,7 +68,7 @@ export function createAuth(env: WorkerEnv, requestUrl: string) {
     magicLink({
       sendMagicLink: async ({ email, url }) => {
         const body = emailLinkBody('Sign in to Boxsmith with this link:', 'Sign in to Boxsmith', url);
-        await sendAuthEmail(env, { to: email, subject: 'Your Boxsmith sign-in link', ...body });
+        await deliver({ to: email, subject: 'Your Boxsmith sign-in link', ...body });
       },
     }),
     ...(env.TURNSTILE_SECRET_KEY
@@ -66,14 +93,22 @@ export function createAuth(env: WorkerEnv, requestUrl: string) {
     secret: env.BETTER_AUTH_SECRET,
     baseURL,
     basePath: '/api/auth',
-    trustedOrigins: TRUSTED_ORIGINS,
+    trustedOrigins: trustedOrigins(baseURL),
+    // Better Auth only turns its limiter on when NODE_ENV is 'production', which a Worker never sets.
+    rateLimit: RATE_LIMIT,
+    advanced: {
+      // Cloudflare sets this header to the connecting client's address; clients cannot override it.
+      ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
+      // Better Auth skips origin checks when NODE_ENV is 'test'; never let the environment decide that.
+      disableOriginCheck: false,
+    },
     emailAndPassword: {
       enabled: true,
       minPasswordLength: 10,
       requireEmailVerification: env.REQUIRE_EMAIL_VERIFICATION !== 'false',
       sendResetPassword: async ({ user, url }) => {
         const body = emailLinkBody('Reset your Boxsmith password:', 'Reset password', url);
-        await sendAuthEmail(env, { to: user.email, subject: 'Reset your Boxsmith password', ...body });
+        await deliver({ to: user.email, subject: 'Reset your Boxsmith password', ...body });
       },
     },
     emailVerification: {
@@ -81,7 +116,7 @@ export function createAuth(env: WorkerEnv, requestUrl: string) {
       autoSignInAfterVerification: true,
       sendVerificationEmail: async ({ user, url }) => {
         const body = emailLinkBody('Confirm your email for Boxsmith:', 'Confirm email', url);
-        await sendAuthEmail(env, { to: user.email, subject: 'Confirm your Boxsmith email', ...body });
+        await deliver({ to: user.email, subject: 'Confirm your Boxsmith email', ...body });
       },
     },
     socialProviders: google,

@@ -89,6 +89,40 @@ describe('stripAuthParamsFromUrl', () => {
   });
 });
 
+describe('auth API error responses', () => {
+  it('maps the Worker 429 and other code-less errors to friendly messages', async () => {
+    vi.resetModules();
+    vi.doUnmock('../../src/cloud/auth');
+    vi.stubEnv('VITE_CLOUD_ENABLED', 'true');
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    const { signInWithEmail } = await import('../../src/cloud/auth');
+    const jsonResponse = (status: number, body: unknown) =>
+      new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+    const messageFor = async (res: Response) => {
+      fetchMock.mockResolvedValueOnce(res);
+      const result = await signInWithEmail('maker@example.test', 'Boxsmith123', 'https://boxsmith.1pod.top/');
+      if (result.ok) throw new Error('expected an error');
+      return mapAuthError(result).message;
+    };
+
+    // What the Worker returns once Better Auth's limiter trips (tests/worker/auth-hardening.test.ts).
+    expect(
+      await messageFor(jsonResponse(429, { code: 'TOO_MANY_REQUESTS', message: 'Too many requests. Please try again later.' })),
+    ).toBe('Too many attempts, try again in a few minutes');
+    // Better Auth's own 429 body has no code; status alone is enough.
+    expect(await messageFor(jsonResponse(429, { message: 'Too many requests. Please try again later.' }))).toBe(
+      'Too many attempts, try again in a few minutes',
+    );
+    expect(await messageFor(new Response('', { status: 500, statusText: 'Internal Server Error' }))).toContain(
+      'server ran into a problem',
+    );
+    expect(
+      await messageFor(jsonResponse(503, { code: 'EMAIL_NOT_CONFIGURED', message: 'Email delivery is not configured' })),
+    ).toContain('cannot send email');
+  });
+});
+
 describe('shouldInitAtStartup', () => {
   it('detects auth hint and redirect params safely without throwing on blocked storage', async () => {
     vi.resetModules();

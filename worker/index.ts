@@ -13,6 +13,19 @@ const PASSWORD_GUARDED_PATHS = new Set([
   '/api/auth/change-password',
 ]);
 
+/** Better Auth's 429 body has no `code`; add the one the client maps to "Too many attempts". */
+function withRateLimitCode(res: Response): Response {
+  if (res.status !== 429) return res;
+  const retryAfter = res.headers.get('X-Retry-After') ?? '60';
+  return new Response(
+    JSON.stringify({ code: 'TOO_MANY_REQUESTS', message: 'Too many requests. Please try again later.' }),
+    {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': retryAfter, 'X-Retry-After': retryAfter },
+    },
+  );
+}
+
 async function checkPasswordBody(request: Request): Promise<Response | null> {
   try {
     const raw = (await request.clone().json()) as { password?: unknown; newPassword?: unknown };
@@ -68,7 +81,7 @@ export default {
         const weak = await checkPasswordBody(request);
         if (weak) return weak;
       }
-      return createAuth(env, request.url).handler(request);
+      return withRateLimitCode(await createAuth(env, request.url).handler(request));
     }
 
     if (pathname.startsWith('/api/')) {
