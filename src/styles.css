@@ -65,6 +65,19 @@ button:disabled { opacity: 0.4; cursor: default; }
 .ghost { background: transparent; border-color: transparent; color: var(--text); }
 .ghost:hover:not(:disabled) { background: var(--raised); border-color: var(--line); }
 
+/* Split button (open in slicer) */
+.split { position: relative; display: flex; }
+.split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split-caret { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 1px solid var(--line); padding: 7px 8px; display: flex; align-items: center; }
+.split-menu {
+  position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; min-width: 100%;
+  display: flex; flex-direction: column; padding: 4px;
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+}
+.split-menu button { text-align: left; white-space: nowrap; padding: 7px 12px; border-radius: calc(var(--radius) - 2px); background: transparent; border: 0; color: var(--text); }
+.split-menu button:hover { background: var(--raised); color: var(--accent); }
+
 /* Panel */
 .panel {
   grid-area: panel;

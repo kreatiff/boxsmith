@@ -9,7 +9,8 @@ import { geometryWorker } from '../worker/client';
 import { useViewStore } from '../store/useViewStore';
 import { THEMES } from './themes';
 import { downloadBlob, exportFilename } from '../export/download';
-import { SHARE_ENDPOINT, launchSlicer, uploadForSlicer } from '../export/openInSlicer';
+import { SHARE_ENDPOINT, SLICERS, launchSlicer, uploadForSlicer, type Slicer } from '../export/openInSlicer';
+import { OpenInSlicer } from './OpenInSlicer';
 import type { BuildResult } from '../geometry/assemble';
 
 export function Toolbar() {
@@ -51,15 +52,16 @@ export function Toolbar() {
     return encodeThreeMfObjects(objects, { title, place });
   };
   const export3mf = () => withFresh((r) => downloadBlob(build3mf(r) as BlobPart, exportFilename(params, '3mf'), 'model/3mf'));
-  const openInBambu = async () => {
+  const openInSlicer = async (slicer: Slicer) => {
+    const label = SLICERS.find((x) => x.id === slicer)?.label ?? slicer;
     setBusy(true);
     try {
       const r = await geometryWorker().build(params, 'full');
       const url = await uploadForSlicer(build3mf(r), exportFilename(params, '3mf'));
-      launchSlicer('bambustudio', url);
-      say('Opening Bambu Studio... if nothing happens, check it is installed');
+      launchSlicer(slicer, url);
+      say(`Opening ${label}... if nothing happens, check it is installed`);
     } catch (e) {
-      say(`Could not open Bambu Studio: ${e instanceof Error ? e.message : String(e)}`);
+      say(`Could not open ${label}: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setBusy(false);
     }
@@ -124,16 +126,7 @@ export function Toolbar() {
         <button className="ghost" onClick={() => load({ ...DEFAULT_PARAMS, printer: params.printer })}>Reset</button>
         <button className="ghost" onClick={exportStl} disabled={!result || busy}>{result?.lid ? 'Box STL' : 'STL'}</button>
         {result?.lid && <button className="ghost" onClick={exportLidStl} disabled={busy}>Lid STL</button>}
-        {SHARE_ENDPOINT && (
-          <button
-            className="ghost"
-            onClick={openInBambu}
-            disabled={!result || busy}
-            title="Uploads a temporary copy (5 minutes) so Bambu Studio can fetch it"
-          >
-            Open in Bambu Studio
-          </button>
-        )}
+        {SHARE_ENDPOINT && <OpenInSlicer onOpen={openInSlicer} disabled={!result || busy} />}
         <button className="primary" onClick={export3mf} disabled={!result || busy}>Export 3MF</button>
       </div>
       {toast && <div className="toast" role="status">{toast}</div>}

@@ -1,5 +1,12 @@
 export type Slicer = 'bambustudio' | 'orcaslicer' | 'prusaslicer';
 
+/** First entry is the default. */
+export const SLICERS: { id: Slicer; label: string }[] = [
+  { id: 'bambustudio', label: 'Bambu Studio' },
+  { id: 'orcaslicer', label: 'OrcaSlicer' },
+  { id: 'prusaslicer', label: 'PrusaSlicer' },
+];
+
 /** Base URL of the boxsmith-share worker. Unset means the feature is off. */
 export const SHARE_ENDPOINT: string | undefined = import.meta.env.VITE_SHARE_ENDPOINT?.replace(/\/+$/, '') || undefined;
 
