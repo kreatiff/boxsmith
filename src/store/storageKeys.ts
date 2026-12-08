@@ -6,6 +6,8 @@ export const LEGACY_AUTOSAVE_KEY = 'box-designer:v1';
 export const PROJECT_AUTOSAVE_KEY = 'boxsmith:project:v1';
 /** The local project a share link replaced, so it can be restored. */
 export const PROJECT_BACKUP_KEY = 'boxsmith:project:previous';
+/** The version-history localId paired with PROJECT_BACKUP_KEY, so backup history is retained across cleanup. */
+export const PROJECT_BACKUP_LOCAL_ID_KEY = 'boxsmith:project:previous:localId';
 /** A project saved by a newer Boxsmith, copied here before this version takes over the autosave. */
 export const NEWER_PROJECT_KEY = 'boxsmith:project:newer';
 

@@ -3,6 +3,7 @@ import { createAuth } from './auth';
 import type { WorkerEnv } from './env';
 import { apiError, json } from './http';
 import { isTrustedOrigin, resolveBaseURL } from './origins';
+import { handleVersionsRoute } from './versions';
 
 /**
  * Owner-scoped project API (`/api/projects/*`) and the public shared read (`/api/shared/:shareId`).
@@ -27,7 +28,7 @@ const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
 const PROJECT_PATH = new RegExp(`^/api/projects/(${UUID})$`);
 const SHARE_PATH = new RegExp(`^/api/projects/(${UUID})/share$`);
 const SHARED_PATH = new RegExp(`^/api/shared/(${UUID})$`);
-const STATE_CHANGING = new Set(['POST', 'PUT', 'DELETE']);
+const STATE_CHANGING = new Set(['POST', 'PUT', 'DELETE', 'PATCH']);
 
 type JsonObject = Record<string, unknown>;
 type Parsed<T> = { ok: true; value: T } | { ok: false; response: Response };
@@ -81,6 +82,8 @@ async function route(request: Request, env: WorkerEnv): Promise<Response> {
     const id = m[1];
     return method === 'POST' ? withOwner(request, env, (owner) => setSharing(request, env, owner, id)) : methodNotAllowed('POST');
   }
+  const versionRes = await handleVersionsRoute(request, env, pathname, method, withOwner, readJsonObject);
+  if (versionRes) return versionRes;
   return apiError(404, 'NOT_FOUND', 'Not found');
 }
 

@@ -4,7 +4,7 @@ import { CLOUD_ENABLED, shouldInitAtStartup } from '../cloud/auth';
 import { startCloudSync } from '../cloud/sync';
 import { projectFromHash } from '../model/urlState';
 import { currentRoute, navigate } from '../router';
-import { PROJECT_BACKUP_KEY } from './storageKeys';
+import { PROJECT_BACKUP_KEY, PROJECT_BACKUP_LOCAL_ID_KEY } from './storageKeys';
 import { useAuthStore } from './useAuthStore';
 import { useProjectStore } from './useProjectStore';
 
@@ -20,12 +20,14 @@ const shared = typeof location !== 'undefined' ? projectFromHash(location.hash) 
 if (shared) {
   // A share link always opens into the local project, even when it was opened at a cloud project's address.
   if (currentRoute().kind === 'cloud') navigate(`/${location.search}${location.hash}`, { replace: true });
-  const { project, openedFromLink } = useProjectStore.getState();
+  const { project, localId, openedFromLink } = useProjectStore.getState();
   // A share link replaces the local project, as before; keep that project so it can be restored. When it is itself
   // an unedited link, the backup already holds what the user had before following links: keep that one instead.
   if (!openedFromLink) {
     try {
       localStorage.setItem(PROJECT_BACKUP_KEY, JSON.stringify(project));
+      if (localId) localStorage.setItem(PROJECT_BACKUP_LOCAL_ID_KEY, localId);
+      else localStorage.removeItem(PROJECT_BACKUP_LOCAL_ID_KEY);
     } catch (e) {
       // Storage full or blocked: still open the link, as the app did before projects had a backup.
       console.warn('Boxsmith: could not back up the local project', e);

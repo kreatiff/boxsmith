@@ -48,9 +48,13 @@ type ProjectStore = {
   cloud: CloudLink | null;
   /** The copy has changes the cloud does not have yet. Only ever true while `cloud` is set. Saved. */
   dirty: boolean;
+  /** Random id for the local project (outside the doc) used as the IndexedDB history key `local:<localId>`. */
+  localId: string | null;
   dismissNotice: () => void;
   setName: (name: string) => void;
   addBox: (mode: 'blank' | 'duplicate') => void;
+  /** Add a new box initialized with the given params and name (used for "Copy as new box"). */
+  addBoxWithParams: (params: BoxParams, name: string) => void;
   removeBox: (id: string) => void;
   renameBox: (id: string, name: string) => void;
   setQuantity: (id: string, quantity: number) => void;
@@ -59,7 +63,7 @@ type ProjectStore = {
    * Replace the whole project (file, share link). `p` must come from parseProject (or be built in code), so it
    * has at least one box; a project without boxes is ignored. On a cloud project this is an edit like any other.
    */
-  openProject: (p: Project) => void;
+  openProject: (p: Project, opts?: { localId?: string }) => void;
   /**
    * Show the cloud version of project `id` (loaded, or chosen in a conflict), which belongs to `ownerId`; the copy is
    * then clean. Ignored, and false, unless the store is on that project's key: a load that finishes after the user has
@@ -68,7 +72,7 @@ type ProjectStore = {
   showCloudVersion: (id: string, p: Project, revision: number, ownerId: string) => boolean;
 };
 
-type Persisted = Pick<ProjectStore, 'project' | 'activeId' | 'openedFromLink' | 'cloud' | 'dirty'>;
+type Persisted = Pick<ProjectStore, 'project' | 'activeId' | 'openedFromLink' | 'cloud' | 'dirty' | 'localId'>;
 
 /** Undo history of boxes that are not in the editor. In memory only. */
 const parked = new Map<string, UndoHistory>();
@@ -153,7 +157,15 @@ function emptyState(key: string): Persisted & { notice: null } {
   // The single-box autosave of old Boxsmiths only ever becomes the local project. A cloud project with no copy on
   // this device (or one not yet known to be the user's) shows a stand-in; the stand-in is never saved to the cloud.
   const project = key === PROJECT_AUTOSAVE_KEY ? legacyProject() : projectFromParams(DEFAULT_PARAMS);
-  return { project, activeId: project.boxes[0].id, openedFromLink: false, notice: null, cloud: null, dirty: false };
+  return {
+    project,
+    activeId: project.boxes[0].id,
+    openedFromLink: false,
+    notice: null,
+    cloud: null,
+    dirty: false,
+    localId: key === PROJECT_AUTOSAVE_KEY ? crypto.randomUUID() : null,
+  };
 }
 
 const isRevision = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 1;
@@ -192,6 +204,18 @@ export const useProjectStore = create<ProjectStore>()(
           edit(mapBoxes(get().project, (b) => [...b, box]));
           get().setActive(box.id);
         },
+        addBoxWithParams: (params, name) => {
+          if (get().project.boxes.length >= MAX_BOXES) return;
+          const cleanName = cutName(name, BOX_NAME_MAX) || `Box ${get().project.boxes.length + 1}`;
+          const box: ProjectBox = {
+            id: newBoxId(),
+            name: cleanName,
+            quantity: 1,
+            params,
+          };
+          edit(mapBoxes(get().project, (b) => [...b, box]));
+          get().setActive(box.id);
+        },
         removeBox: (id) => {
           const boxes = get().project.boxes;
           const i = boxes.findIndex((b) => b.id === id);
@@ -215,10 +239,17 @@ export const useProjectStore = create<ProjectStore>()(
           useBoxStore.getState().switchTo(box.params, onPrinter(parked.get(id) ?? EMPTY, box.params.printer));
           parked.delete(id);
         },
-        openProject: (p) => {
+        openProject: (p, opts) => {
           if (!p.boxes.length) return;
           parked.clear();
-          set({ project: p, activeId: p.boxes[0].id, openedFromLink: false, dirty: get().cloud !== null });
+          const isLocal = get().cloud === null && storeKey === PROJECT_AUTOSAVE_KEY;
+          set({
+            project: p,
+            activeId: p.boxes[0].id,
+            openedFromLink: false,
+            dirty: get().cloud !== null,
+            localId: isLocal ? opts?.localId || crypto.randomUUID() : null,
+          });
           useBoxStore.getState().switchTo(p.boxes[0].params, EMPTY);
         },
         showCloudVersion: (id, p, revision, ownerId) => {
@@ -226,7 +257,7 @@ export const useProjectStore = create<ProjectStore>()(
           parked.clear();
           const activeId = p.boxes.some((b) => b.id === get().activeId) ? get().activeId : p.boxes[0].id;
           const cloud = { id, revision, savedAt: new Date().toISOString(), ownerId };
-          set({ project: p, activeId, openedFromLink: false, cloud, dirty: false });
+          set({ project: p, activeId, openedFromLink: false, cloud, dirty: false, localId: null });
           showActiveBox();
           return true;
         },
@@ -240,12 +271,19 @@ export const useProjectStore = create<ProjectStore>()(
       version: 0,
       // Also needed outside a browser (tests): the default storage looks up window.localStorage.
       storage,
-      partialize: (s) => ({ project: s.project, activeId: s.activeId, openedFromLink: s.openedFromLink, cloud: s.cloud, dirty: s.dirty }),
+      partialize: (s) => ({
+        project: s.project,
+        activeId: s.activeId,
+        openedFromLink: s.openedFromLink,
+        cloud: s.cloud,
+        dirty: s.dirty,
+        localId: s.localId,
+      }),
       // Runs on start-up and on every key switch, so it starts from the key's empty state, never from the project the
       // store held before (which belongs to another key).
       merge: (persisted, current) => {
         const fresh = { ...current, ...emptyState(storeKey) };
-        const saved = persisted as { project?: unknown; activeId?: unknown; openedFromLink?: unknown; cloud?: unknown; dirty?: unknown } | undefined;
+        const saved = persisted as { project?: unknown; activeId?: unknown; openedFromLink?: unknown; cloud?: unknown; dirty?: unknown; localId?: unknown } | undefined;
         if (isNewerFormat(saved?.project)) {
           // parseProject would refuse it, and the next autosave would overwrite it: keep a copy, open the old autosave.
           try {
@@ -262,7 +300,18 @@ export const useProjectStore = create<ProjectStore>()(
         const cloud = id ? parseCloudLink(saved?.cloud, id) : null;
         // A cloud project's copy without its link (whose it is, which revision) is nobody's: it opens as empty.
         if (id && !cloud) return fresh;
-        return { ...fresh, project, activeId, openedFromLink: saved?.openedFromLink === true, cloud, dirty: cloud !== null && saved?.dirty === true };
+        const localId = storeKey === PROJECT_AUTOSAVE_KEY
+          ? (typeof saved?.localId === 'string' && saved.localId ? saved.localId : fresh.localId)
+          : null;
+        return {
+          ...fresh,
+          project,
+          activeId,
+          openedFromLink: saved?.openedFromLink === true,
+          cloud,
+          dirty: cloud !== null && saved?.dirty === true,
+          localId,
+        };
       },
     },
   ),
@@ -311,8 +360,27 @@ export function hideCloudCopy(): void {
 export function showSharedProject(p: Project): void {
   if (storeKey !== HELD_PROJECT_KEY || !p.boxes.length) return;
   parked.clear();
-  useProjectStore.setState({ project: p, activeId: p.boxes[0].id, openedFromLink: false, notice: null, cloud: null, dirty: false });
+  useProjectStore.setState({ project: p, activeId: p.boxes[0].id, openedFromLink: false, notice: null, cloud: null, dirty: false, localId: null });
   showActiveBox();
+}
+
+/** Version-history key for the currently shown project, or null while held / read-only. */
+export function currentVersionProjectKey(): string | null {
+  if (storeKey === HELD_PROJECT_KEY) return null;
+  const { cloud, localId } = useProjectStore.getState();
+  if (cloud) return cloud.id;
+  return localId ? `local:${localId}` : null;
+}
+
+/** Persist the local project's random `localId` if a version snapshot is created before any project edit. */
+export function ensureLocalIdPersisted(): void {
+  if (storeKey !== PROJECT_AUTOSAVE_KEY) return;
+  const localId = useProjectStore.getState().localId;
+  if (!localId) return;
+  const stored = (storage.getItem(PROJECT_AUTOSAVE_KEY) as { state?: { localId?: unknown } } | null)?.state;
+  if (stored?.localId !== localId) {
+    useProjectStore.setState({ localId });
+  }
 }
 
 /**
@@ -326,6 +394,7 @@ export function seedCloudCopy(id: string, project: Project, revision: number, ow
     openedFromLink: false,
     cloud: { id, revision, savedAt: new Date().toISOString(), ownerId },
     dirty,
+    localId: null,
   };
   storage.setItem(cloudProjectKey(id), { state, version: 0 });
 }

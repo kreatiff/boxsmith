@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { PROJECT_NAME_MAX, cutName, isBlankProject, projectFromParams, type Project } from '../model/project';
 import { DEFAULT_PARAMS } from '../model/schema';
 import { currentRoute, navigate, onRouteChange, routePath } from '../router';
-import { PROJECT_AUTOSAVE_KEY, PROJECT_BACKUP_KEY, cloudProjectKey } from '../store/storageKeys';
+import { PROJECT_AUTOSAVE_KEY, PROJECT_BACKUP_KEY, PROJECT_BACKUP_LOCAL_ID_KEY, cloudProjectKey } from '../store/storageKeys';
 import { setAfterAccountDelete, setAuthReturnPath, setBeforeSignOut, useAuthStore, type AuthStatus } from '../store/useAuthStore';
 import { useBoxStore } from '../store/useBoxStore';
 import {
@@ -22,6 +22,7 @@ import {
 } from '../store/useProjectStore';
 import { createAutosave, retryDelay, type Autosave, type AutosaveStatus } from './autosave';
 import { CloudError, createProject, loadProject, loadShared, saveProject } from './projects';
+import { uploadLocalVersionsToCloud } from '../history/cloudStore';
 
 /**
  * Keeps the project at `/p/<id>` and the cloud in step; started once from bootstrap when cloud saving is on.
@@ -351,9 +352,14 @@ export const copySharedProject = () =>
     try {
       const raw = localStorage.getItem(PROJECT_AUTOSAVE_KEY);
       if (raw) {
-        const parsed = JSON.parse(raw) as { state?: { project?: unknown; openedFromLink?: unknown } };
+        const parsed = JSON.parse(raw) as { state?: { project?: unknown; openedFromLink?: unknown; localId?: unknown } };
         if (parsed?.state?.project && parsed.state.openedFromLink !== true) {
           localStorage.setItem(PROJECT_BACKUP_KEY, JSON.stringify(parsed.state.project));
+          if (typeof parsed.state.localId === 'string' && parsed.state.localId) {
+            localStorage.setItem(PROJECT_BACKUP_LOCAL_ID_KEY, parsed.state.localId);
+          } else {
+            localStorage.removeItem(PROJECT_BACKUP_LOCAL_ID_KEY);
+          }
         }
       }
     } catch {
@@ -498,6 +504,7 @@ export const saveToAccount = () =>
     const ownerId = signedInUser();
     if (!ownerId || currentRoute().kind === 'cloud') return;
     const before = useProjectStore.getState().project;
+    const prevLocalId = projectKey() === PROJECT_AUTOSAVE_KEY ? useProjectStore.getState().localId : null;
     const created = await createProject(before);
     if (signedInUser() !== ownerId) return;
     // Edits made while it was being created are not in the cloud yet: the copy carries them, and autosave sends them.
@@ -507,6 +514,11 @@ export const saveToAccount = () =>
     if (projectKey() === PROJECT_AUTOSAVE_KEY) {
       const { printer } = useBoxStore.getState().params;
       useProjectStore.getState().openProject(projectFromParams({ ...DEFAULT_PARAMS, printer }));
+    }
+    if (prevLocalId) {
+      void uploadLocalVersionsToCloud(`local:${prevLocalId}`, created.id).catch((e) =>
+        console.warn('Boxsmith: could not upload local box history', e),
+      );
     }
     navigate(`/p/${created.id}`);
   });
