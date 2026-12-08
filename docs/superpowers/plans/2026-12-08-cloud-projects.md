@@ -1062,7 +1062,7 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 ## Implementation log (2026-12-08 – 2026-12-09)
 
 - **Branch:** `projects-phase-1`
-- **Status:** Phase 1 complete · Phase 2 complete · Phase 3 complete (Tasks 3.0–3.5)
+- **Status:** Phase 1 complete · Phase 2 complete · Phase 3 complete (Tasks 3.0–3.5) · Phase 3b complete (Tasks 3b.1–3b.3)
 
 ### Phase 1 completed (`5aa4e74`..`0dc9d76`)
 - `src/model/project.ts` & `tests/model/project.test.ts`: Zod `ProjectSchema` (`PROJECT_FORMAT = 2`, `MAX_BOXES = 50`), `parseProject` wrapping bare params and format-1 3MF `design.json`, `isNewerFormat` guard, control-char/lone-surrogate stripping in `cutName`.
@@ -1081,7 +1081,12 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 - **Task 3.0 Hardening (`8bc2944` & `99aa59d`):** Added worker rate-limit persistence (`migrations/0002_rate_limit.sql`), Turnstile & trusted-origin enforcement, email fail-closed guards outside local dev, `worker/projects.ts` D1 project CRUD/sharing routes with owner isolation & 500-project trigger, and client `src/cloud/projects.ts` + `src/cloud/autosave.ts` + `src/cloud/sync.ts`. Audited Task 3.2 in `99aa59d`, removed scratch test file, refreshed auth session on 404 / before `saveMineAsCopy`, and prevented double-save flush retries while offline.
 - **Task 3.3 My projects dialog & SVG footprints (`3aec179`):** Extended `listProjects` with `firstBoxParams` for inline SVG box footprint thumbnails (`src/model/footprint.ts`, `src/ui/project/FootprintThumb.tsx`), and added `src/ui/account/ProjectsDialog.tsx` with New project, `.json`/`.3mf` Import, Open, inline Rename, Duplicate, Share / Copy link / Stop sharing, and Delete.
 - **Task 3.4 Read-only shared view (`5c349d7`):** Added `/s/<shareId>` loading and `"This project is no longer shared."` 404 gate in `src/cloud/sync.ts`, disabled editing controls & undo shortcuts while viewing a shared link (`Panel.tsx`, `Toolbar.tsx`, `App.tsx`), added `.shared-banner` in `ProjectBar.tsx` with **Make a copy** (creates a cloud project when signed in or backs up local state and opens locally when signed out) and **Local**.
-- **Task 3.5 Account deletion, export-all zip & privacy (`HEAD`):** Added `signUp` capability & `503 EMAIL_NOT_CONFIGURED` guard when email verification is enabled without email delivery (`worker/index.ts`, `SignInDialog.tsx`), `src/cloud/exportAll.ts` (`Download all projects` `.zip` in `ProjectsDialog`, `AccountMenu`, and `DeleteAccountDialog`), `DeleteAccountDialog` + `setAfterAccountDelete` cleanup hook (`useAuthStore.ts`, `sync.ts`), and updated `README.md` privacy/workflow copy.
+- **Task 3.5 Account deletion, export-all zip & privacy (`ff6dbf8`):** Added `signUp` capability & `503 EMAIL_NOT_CONFIGURED` guard when email verification is enabled without email delivery (`worker/index.ts`, `SignInDialog.tsx`), `src/cloud/exportAll.ts` (`Download all projects` `.zip` in `ProjectsDialog`, `AccountMenu`, and `DeleteAccountDialog`), `DeleteAccountDialog` + `setAfterAccountDelete` cleanup hook (`useAuthStore.ts`, `sync.ts`), and updated `README.md` privacy/workflow copy.
+
+### Phase 3b completed (`746bdbb`, `37bf675`..HEAD)
+- **Task 3b.1 Rules & change describer (`746bdbb`):** Added pure snapshot timing/dedup/prune rules (`src/history/rules.ts`) and human-readable parameter diff formatting (`src/history/describe.ts`), plus `tests/history/{rules,describe}.test.ts`.
+- **Task 3b.2 Storage & Worker API (`37bf675`):** Added `migrations/0003_box_versions.sql`, D1 owner-scoped version endpoints including batch upload and 100-named / 200-auto caps (`worker/versions.ts`, `worker/projects.ts`), IndexedDB `localVersionStore` with 30-day orphan cleanup (`src/history/localStore.ts`), `localId` + backup localId tracking (`useProjectStore.ts`, `bootstrap.ts`, `sync.ts`), `cloudVersionStore` + save-to-account migration upload (`src/history/cloudStore.ts`, `src/history/store.ts`), and `tests/history/localStore.test.ts` + `tests/worker/versions.test.ts`.
+- **Task 3b.3 Recorder, preview & History UI (`HEAD`):** Added `src/history/recorder.ts` (edit/leave/hidden/restore triggers, offline retry queue, full-quality preview builds), viewport preview banner & History slide-over (`src/ui/history/VersionBanner.tsx`, `src/ui/history/HistoryPanel.tsx`), **History** button (`ProjectBar.tsx`), read-only enforcement while previewing (`Panel.tsx`, `Toolbar.tsx`, `App.tsx`, `Viewport.tsx`, `useViewStore.ts`), and `tests/history/recorder.test.ts`.
 
 ### Verification run so far
 - `npm test`: **10 test files, 190 tests passed** (includes `tests/model/project.test.ts`, `tests/store/project.test.ts`, `tests/export/download.test.ts`, `tests/worker/auth.test.ts`, `tests/store/auth.test.ts`, and geometry/3MF suites).
@@ -1090,7 +1095,7 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 - Browser E2E checks against `http://localhost:5173/` (`vite` + `wrangler dev` + local D1): verified Phase 1 project/chip/undo/share-link persistence flows and Phase 2 signed-out zero-auth-call startup, account creation, `HttpOnly` cookie persistence across reload, password change, sign-out, error mapping, and sign-in with 0 console/page errors.
 
 ### Remaining setup before production `npm run deploy`
-- Apply `migrations/0002_rate_limit.sql` to the remote D1 before deploying Task 3.0 (`npx wrangler d1 migrations apply boxsmith --remote`); it is applied locally. Without the `rateLimit` table every `/api/auth/*` request fails.
+- Apply `migrations/0002_rate_limit.sql` and `migrations/0003_box_versions.sql` to the remote D1 before deploying (`npx wrangler d1 migrations apply boxsmith --remote`); both are applied locally. Without `rateLimit` every `/api/auth/*` request fails, and without `box_versions` cloud box history requests fail.
 - Set these Wrangler secrets before deploying to `boxsmith.1pod.top`:
   - `BETTER_AUTH_SECRET` (required)
   - `RESEND_API_KEY` and optional `EMAIL_FROM` (for verification, magic links, and password resets; needs SPF/DKIM on `1pod.top`). Without it, email fails closed outside local dev: the magic-link, send-verification-email and password-reset routes return `503 EMAIL_NOT_CONFIGURED` up front, `/api/auth/capabilities` reports `email: false` so the sign-in dialog hides those links, and no link is logged.

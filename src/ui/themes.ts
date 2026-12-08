@@ -111,7 +111,7 @@ export function resolveTheme(t: Theme): ResolvedTheme {
 }
 
 export function applyTheme(id: string) {
-  if (typeof document === 'undefined') return;
+  if (typeof document === 'undefined' || !document.documentElement) return;
   const r = resolveTheme(findTheme(id));
   const root = document.documentElement;
   for (const [k, v] of Object.entries(r.vars)) root.style.setProperty(k, v);

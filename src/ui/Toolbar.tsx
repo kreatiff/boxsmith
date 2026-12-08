@@ -43,7 +43,7 @@ export function Toolbar() {
   const project = useProjectStore((s) => s.project);
   const activeId = useProjectStore((s) => s.activeId);
   const openProject = useProjectStore((s) => s.openProject);
-  const readOnly = useSyncStore((s) => s.shared !== null);
+  const readOnly = useSyncStore((s) => s.shared !== null) || useViewStore((s) => s.preview !== null);
   const themeId = useViewStore((s) => s.themeId);
   const setView = useViewStore((s) => s.set);
   const fileRef = useRef<HTMLInputElement>(null);

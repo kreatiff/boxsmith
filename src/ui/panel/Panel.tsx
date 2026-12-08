@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useSyncStore } from '../../cloud/sync';
 import { useBoxStore } from '../../store/useBoxStore';
+import { useViewStore } from '../../store/useViewStore';
 import { NumberField } from './NumberField';
 import { WALL_IDS } from '../../model/schema';
 import { WallHeightsSection } from './WallHeightsSection';
@@ -59,7 +60,7 @@ export function Panel() {
   const p = useBoxStore((s) => s.params);
   const set = useBoxStore((s) => s.set);
   const setAllHeights = useBoxStore((s) => s.setAllHeights);
-  const readOnly = useSyncStore((s) => s.shared !== null);
+  const readOnly = useSyncStore((s) => s.shared !== null) || useViewStore((s) => s.preview !== null);
 
   // Accordion: one section open at a time; clicking the open one closes it.
   const [openId, setOpenId] = useState<string | null>('dimensions');

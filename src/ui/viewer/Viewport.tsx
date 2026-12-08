@@ -6,6 +6,8 @@ import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.j
 import type { Gap, Measurements } from '../../geometry/measure';
 import { useBoxStore } from '../../store/useBoxStore';
 import { useViewStore } from '../../store/useViewStore';
+import { HistoryPanel } from '../history/HistoryPanel';
+import { VersionBanner } from '../history/VersionBanner';
 import { findTheme, resolveTheme } from '../themes';
 
 type OrbitControlsImpl = ComponentRef<typeof OrbitControls>;
@@ -58,8 +60,10 @@ function EdgeLines({ geometry }: { geometry: THREE.BufferGeometry }) {
 }
 
 function BoxMesh() {
-  const result = useBoxStore((s) => s.build.result);
-  const tooBig = useBoxStore((s) => s.build.result?.warnings.some((w) => w.id === 'bed-size' || w.id === 'bed-height') ?? false);
+  const liveResult = useBoxStore((s) => s.build.result);
+  const preview = useViewStore((s) => s.preview);
+  const result = preview ? preview.result : liveResult;
+  const tooBig = result?.warnings.some((w) => w.id === 'bed-size' || w.id === 'bed-height') ?? false;
   const display = useViewStore((s) => s.display);
   const clipping = useClipping();
   const colors = useColors();
@@ -82,7 +86,9 @@ function BoxMesh() {
 }
 
 function LidMesh() {
-  const lid = useBoxStore((s) => s.build.result?.lid ?? null);
+  const liveLid = useBoxStore((s) => s.build.result?.lid ?? null);
+  const preview = useViewStore((s) => s.preview);
+  const lid = preview ? (preview.result?.lid ?? null) : liveLid;
   const { lidView, lidAngle, display, dims } = useViewStore();
   const clipping = useClipping();
   const colors = useColors();
@@ -139,7 +145,9 @@ function DimLabel({ at, minor, children }: { at: [number, number, number]; minor
 }
 
 function DimLabels() {
-  const r = useBoxStore((s) => s.build.result);
+  const liveResult = useBoxStore((s) => s.build.result);
+  const preview = useViewStore((s) => s.preview);
+  const r = preview ? preview.result : liveResult;
   const dims = useViewStore((s) => s.dims);
   const detail = useViewStore((s) => s.dimsDetail);
   const lidOn = useViewStore((s) => s.lidView === 'closed');
@@ -234,8 +242,10 @@ function DetailDims({ m, chainZ }: { m: Measurements; chainZ: number }) {
 
 function ViewControls() {
   const v = useViewStore();
-  const o = useBoxStore((s) => s.build.result?.stats.outer);
-  const lid = useBoxStore((s) => s.build.result?.lid ?? null);
+  const liveResult = useBoxStore((s) => s.build.result);
+  const activeResult = v.preview ? v.preview.result : liveResult;
+  const o = activeResult?.stats.outer;
+  const lid = activeResult?.lid ?? null;
   const half = v.section.axis === 'y' ? (o?.d ?? 80) / 2 : (o?.w ?? 120) / 2;
   const seg = <T extends string>(label: string, value: T, options: [T, string][], on: (x: T) => void) => (
     <div className="segmented" role="radiogroup" aria-label={label}>
@@ -273,9 +283,13 @@ function ViewControls() {
 export function Viewport() {
   const colors = useColors();
   const controls = useRef<OrbitControlsImpl>(null);
-  const h = useBoxStore((s) => s.build.result?.stats.outer.h ?? 50);
-  const bedX = useBoxStore((s) => s.params.printer.bedX);
-  const bedY = useBoxStore((s) => s.params.printer.bedY);
+  const liveH = useBoxStore((s) => s.build.result?.stats.outer.h ?? 50);
+  const liveBedX = useBoxStore((s) => s.params.printer.bedX);
+  const liveBedY = useBoxStore((s) => s.params.printer.bedY);
+  const preview = useViewStore((s) => s.preview);
+  const h = preview?.result?.stats.outer.h ?? liveH;
+  const bedX = preview?.params.printer.bedX ?? liveBedX;
+  const bedY = preview?.params.printer.bedY ?? liveBedY;
 
   const resetView = () => {
     const c = controls.current;
@@ -323,6 +337,8 @@ export function Viewport() {
         </GizmoHelper>
       </Canvas>
       <ViewControls />
+      <VersionBanner />
+      <HistoryPanel />
       <button className="view-reset" onClick={resetView}>Reset view</button>
     </div>
   );

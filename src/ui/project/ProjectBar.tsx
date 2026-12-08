@@ -3,6 +3,7 @@ import { copySharedProject, useSyncStore } from '../../cloud/sync';
 import { BOX_NAME_MAX, MAX_BOXES, MAX_QUANTITY, PROJECT_NAME_MAX } from '../../model/project';
 import { navigate } from '../../router';
 import { useProjectStore } from '../../store/useProjectStore';
+import { useViewStore } from '../../store/useViewStore';
 import { SaveStatus } from './SaveStatus';
 
 type OpenMenu = 'box' | 'add' | null;
@@ -19,9 +20,13 @@ export function ProjectBar() {
   const renameBox = useProjectStore((s) => s.renameBox);
   const setQuantity = useProjectStore((s) => s.setQuantity);
   const shared = useSyncStore((s) => s.shared);
+  const preview = useViewStore((s) => s.preview);
+  const historyOpen = useViewStore((s) => s.historyOpen);
+  const setHistoryOpen = useViewStore((s) => s.setHistoryOpen);
   const syncBusy = useSyncStore((s) => s.busy);
   const syncError = useSyncStore((s) => s.error);
-  const readOnly = shared !== null;
+  const isShared = shared !== null;
+  const readOnly = isShared || preview !== null;
 
   const [nameDraft, setNameDraft] = useState(project.name);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -128,7 +133,7 @@ export function ProjectBar() {
 
   return (
     <div className="projectbar" ref={barRef}>
-      {readOnly && (
+      {isShared && (
         <div className="shared-banner" role="status">
           <div className="shared-banner-head">
             <span>Shared by its owner</span>
@@ -156,32 +161,44 @@ export function ProjectBar() {
           </button>
         </div>
       )}
-      {readOnly ? (
-        <div className="project-name readonly" title={project.name}>
-          {project.name}
-        </div>
-      ) : (
-        <input
-          className="project-name"
-          aria-label="Project name"
-          maxLength={PROJECT_NAME_MAX}
-          value={nameDraft}
-          onChange={(e) => setNameDraft(e.target.value)}
-          onBlur={() => {
-            setName(nameDraft);
-            setNameDraft(useProjectStore.getState().project.name);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.currentTarget.blur();
-            } else if (e.key === 'Escape') {
-              setNameDraft(project.name);
-              e.currentTarget.blur();
-            }
-          }}
-        />
-      )}
-      {!readOnly && <SaveStatus />}
+      <div className="project-top-row">
+        {readOnly ? (
+          <div className="project-name readonly" title={project.name}>
+            {project.name}
+          </div>
+        ) : (
+          <input
+            className="project-name"
+            aria-label="Project name"
+            maxLength={PROJECT_NAME_MAX}
+            value={nameDraft}
+            onChange={(e) => setNameDraft(e.target.value)}
+            onBlur={() => {
+              setName(nameDraft);
+              setNameDraft(useProjectStore.getState().project.name);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              } else if (e.key === 'Escape') {
+                setNameDraft(project.name);
+                e.currentTarget.blur();
+              }
+            }}
+          />
+        )}
+        {!isShared && (
+          <button
+            type="button"
+            className={`ghost history-btn${historyOpen ? ' on' : ''}`}
+            aria-pressed={historyOpen}
+            onClick={() => setHistoryOpen(!historyOpen)}
+          >
+            History
+          </button>
+        )}
+      </div>
+      {!isShared && <SaveStatus />}
       <div role="tablist" aria-label="Boxes in this project" className="box-chips">
         {project.boxes.map((b, i) => {
           const isActive = b.id === activeId;

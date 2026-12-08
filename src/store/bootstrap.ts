@@ -2,6 +2,7 @@
 // importing this module runs the start-up code below.
 import { CLOUD_ENABLED, shouldInitAtStartup } from '../cloud/auth';
 import { startCloudSync } from '../cloud/sync';
+import { startHistoryRecorder } from '../history/recorder';
 import { projectFromHash } from '../model/urlState';
 import { currentRoute, navigate } from '../router';
 import { PROJECT_BACKUP_KEY, PROJECT_BACKUP_LOCAL_ID_KEY } from './storageKeys';
@@ -45,3 +46,4 @@ if (shouldInitAtStartup()) {
 }
 
 if (CLOUD_ENABLED && typeof window !== 'undefined') startCloudSync();
+startHistoryRecorder();

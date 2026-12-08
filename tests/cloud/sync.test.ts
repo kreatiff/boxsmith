@@ -85,9 +85,16 @@ async function open(path: string) {
 /** Holds the session check at page load until `answer` is called, so a test can watch everything before it. */
 function holdSessionCheck() {
   let answer!: (signedIn: { id: string; email: string } | null) => void;
-  fetchMock.mockImplementationOnce(
-    () => new Promise<Response>((done) => (answer = (u) => done(json(u ? { session: {}, user: u } : null)))),
-  );
+  const fallback = fetchMock.getMockImplementation();
+  fetchMock.mockImplementation((url: string, init?: RequestInit) => {
+    if (url === '/api/auth/get-session') {
+      if (fallback) fetchMock.mockImplementation(fallback);
+      return new Promise<Response>((done) => (answer = (u) => done(json(u ? { session: {}, user: u } : null))));
+    }
+    return fallback
+      ? fallback(url, init)
+      : Promise.resolve(json({ code: 'NOT_FOUND', message: 'Not found' }, 404));
+  });
   return (u: { id: string; email: string } | null) => answer(u);
 }
 

@@ -1,5 +1,6 @@
 import { useBoxStore } from './store/useBoxStore';
 import { useSyncStore } from './cloud/sync';
+import { useViewStore } from './store/useViewStore';
 import { Panel } from './ui/panel/Panel';
 import { Viewport } from './ui/viewer/Viewport';
 import { Toolbar } from './ui/Toolbar';
@@ -8,8 +9,10 @@ import { useEffect } from 'react';
 
 function StatusBar() {
   const build = useBoxStore((s) => s.build);
-  const s = build.result?.stats;
-  const warnings = build.result?.warnings ?? [];
+  const preview = useViewStore((s) => s.preview);
+  const activeResult = preview ? preview.result : build.result;
+  const s = activeResult?.stats;
+  const warnings = activeResult?.warnings ?? [];
   const f = (n: number) => n.toFixed(1);
   return (
     <footer className="statusbar" aria-live="polite">
@@ -24,8 +27,10 @@ function StatusBar() {
         <span className="muted">Loading geometry engine…</span>
       )}
       <span className="spacer" />
-      {build.status === 'building' && <span className="muted">Updating…</span>}
-      {build.status === 'error' && <span className="error">⚠ {build.error}</span>}
+      {preview?.building && <span className="muted">Building preview…</span>}
+      {!preview && build.status === 'building' && <span className="muted">Updating…</span>}
+      {preview?.error && <span className="error">⚠ {preview.error}</span>}
+      {!preview && build.status === 'error' && <span className="error">⚠ {build.error}</span>}
       {warnings.map((w) => (
         <span key={w.id} className="warning" title={w.message}>⚠ {w.message}</span>
       ))}
@@ -41,7 +46,7 @@ export function App() {
       const t = e.target as HTMLElement;
       if (t.tagName === 'INPUT' && (t as HTMLInputElement).type !== 'range') return;
       if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-      if (useSyncStore.getState().shared !== null) return;
+      if (useSyncStore.getState().shared !== null || useViewStore.getState().preview !== null) return;
       const k = e.key.toLowerCase();
       if (k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
       else if (k === 'y') { e.preventDefault(); redo(); }
