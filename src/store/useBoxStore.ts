@@ -1,9 +1,9 @@
 import { create } from 'zustand';
-import { persist } from 'zustand/middleware';
-import { DEFAULT_PARAMS, parseParams, type BoxParams, type WallHeight, type WallId } from '../model/schema';
+import { DEFAULT_PARAMS, type BoxParams, type WallHeight, type WallId } from '../model/schema';
 import type { BuildResult } from '../geometry/assemble';
 import { geometryWorker } from '../worker/client';
-import { paramsFromHash } from '../model/urlState';
+
+export type History = { past: BoxParams[]; future: BoxParams[] };
 
 type BuildState =
   | { status: 'idle' | 'building'; result: BuildResult | null; error: null }
@@ -24,64 +24,66 @@ type Store = {
   load: (p: BoxParams) => void;
   undo: () => void;
   redo: () => void;
-  history: { past: BoxParams[]; future: BoxParams[] };
+  history: History;
+  /** Show another box: replaces params and undo history without adding an undo step. */
+  switchTo: (params: BoxParams, history: History) => void;
   reset: () => void;
 };
 
-export const useBoxStore = create<Store>()(
-  persist(
-    (set, get) => ({
-      params: DEFAULT_PARAMS,
-      build: { status: 'idle', result: null, error: null },
-      interacting: false,
-      set: (key, value) => set({ params: { ...get().params, [key]: value } }),
-      setWall: (id, value) => set({ params: { ...get().params, walls: { ...get().params.walls, [id]: value } } }),
-      setAllHeights: (height) =>
-        set({
-          params: {
-            ...get().params,
-            walls: {
-              front: { mode: 'flat', height },
-              right: { mode: 'flat', height },
-              back: { mode: 'flat', height },
-              left: { mode: 'flat', height },
-            },
-          },
-        }),
-      setWalls: (walls, transition) =>
-        set({ params: { ...get().params, walls, cornerTransition: transition ?? get().params.cornerTransition } }),
-      setDividers: (patch) => set({ params: { ...get().params, dividers: { ...get().params.dividers, ...patch } } }),
-      setInteracting: (interacting) => set({ interacting }),
-      history: { past: [], future: [] },
-      load: (p) => set({ params: p }),
-      undo: () => {
-        const { history, params } = get();
-        const prev = history.past[history.past.length - 1];
-        if (!prev) return;
-        skipHistory = true;
-        lastEdit = 0;
-        set({ params: prev, history: { past: history.past.slice(0, -1), future: [params, ...history.future] } });
+// Saving and the share-link start-up live in useProjectStore / bootstrap: this store edits whichever box is active.
+export const useBoxStore = create<Store>()((set, get) => ({
+  params: DEFAULT_PARAMS,
+  build: { status: 'idle', result: null, error: null },
+  interacting: false,
+  set: (key, value) => set({ params: { ...get().params, [key]: value } }),
+  setWall: (id, value) => set({ params: { ...get().params, walls: { ...get().params.walls, [id]: value } } }),
+  setAllHeights: (height) =>
+    set({
+      params: {
+        ...get().params,
+        walls: {
+          front: { mode: 'flat', height },
+          right: { mode: 'flat', height },
+          back: { mode: 'flat', height },
+          left: { mode: 'flat', height },
+        },
       },
-      redo: () => {
-        const { history, params } = get();
-        const next = history.future[0];
-        if (!next) return;
-        skipHistory = true;
-        lastEdit = 0;
-        set({ params: next, history: { past: [...history.past, params], future: history.future.slice(1) } });
-      },
-      reset: () => set({ params: DEFAULT_PARAMS }),
     }),
-    {
-      name: 'box-designer:v1',
-      partialize: (s) => ({ params: s.params }),
-      merge: (persisted, current) => ({
-        ...current,
-        params: parseParams((persisted as { params?: unknown } | undefined)?.params),
-      }),
-    },
-  ),
-);
+  setWalls: (walls, transition) =>
+    set({ params: { ...get().params, walls, cornerTransition: transition ?? get().params.cornerTransition } }),
+  setDividers: (patch) => set({ params: { ...get().params, dividers: { ...get().params.dividers, ...patch } } }),
+  setInteracting: (interacting) => set({ interacting }),
+  history: { past: [], future: [] },
+  load: (p) => set({ params: p }),
+  undo: () => {
+    const { history, params } = get();
+    const prev = history.past[history.past.length - 1];
+    if (!prev) return;
+    skipHistory = true;
+    lastEdit = 0;
+    set({ params: prev, history: { past: history.past.slice(0, -1), future: [params, ...history.future] } });
+  },
+  redo: () => {
+    const { history, params } = get();
+    const next = history.future[0];
+    if (!next) return;
+    skipHistory = true;
+    lastEdit = 0;
+    set({ params: next, history: { past: [...history.past, params], future: history.future.slice(1) } });
+  },
+  switchTo: (params, history) => {
+    // Only arm the skip when params really change, or the next real edit would be left out of the history.
+    if (params !== get().params) skipHistory = true;
+    lastEdit = 0;
+    switching = true;
+    try {
+      set({ params, history });
+    } finally {
+      switching = false;
+    }
+  },
+  reset: () => set({ params: DEFAULT_PARAMS }),
+}));
 
 // ---- Undo history: edits within 600 ms of each other (slider drags, typing) collapse into one step ----
 let skipHistory = false;
@@ -132,15 +134,12 @@ useBoxStore.subscribe((s, prev) => {
 });
 scheduleBuild();
 
-// Once the design changes (or the share link has been loaded) the `#p=` hash is stale; drop it so a reload keeps the autosave.
+// Once the design is edited, a `#P=` / `#p=` share link in the URL is stale; drop it so a reload keeps the autosave.
+// Showing another box (switchTo) is not an edit: the project store's start-up switch runs before bootstrap reads the
+// link, so it must leave the hash alone. Bootstrap drops the link itself once it has opened it.
+let switching = false;
 useBoxStore.subscribe((s, prev) => {
-  if (s.params !== prev.params && typeof location !== 'undefined' && /[#&]p=/.test(location.hash)) {
+  if (!switching && s.params !== prev.params && typeof location !== 'undefined' && /[#&][pP]=/.test(location.hash)) {
     history.replaceState(null, '', location.pathname + location.search);
   }
 });
-
-// A share link in the URL wins over the autosaved design.
-{
-  const shared = typeof location !== 'undefined' ? paramsFromHash(location.hash) : null;
-  if (shared) useBoxStore.setState({ params: shared });
-}
