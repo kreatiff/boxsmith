@@ -5,6 +5,7 @@ import { DEFAULT_PARAMS, parseParams } from '../model/schema';
 import { isNewerFormat, parseProject, projectFromParams } from '../model/project';
 import { DESIGN_PRESETS } from '../model/presets';
 import { projectShareUrl } from '../model/urlState';
+import { currentRoute, navigate } from '../router';
 import { encodeStl } from '../export/stl';
 import { centreOnBed, encodeThreeMfObjects, readThreeMfDesign } from '../export/threemf';
 import { geometryWorker } from '../worker/client';
@@ -15,6 +16,20 @@ import { SHARE_ENDPOINT, SLICERS, launchSlicer, uploadForSlicer, type Slicer } f
 import { OpenInSlicer } from './OpenInSlicer';
 import { AccountMenu } from './account/AccountMenu';
 import type { BuildResult } from '../geometry/assemble';
+
+/**
+ * New project and Open replace the local project, never a cloud one: at `/p/<id>` they first go back to `/`. Resolves
+ * once the local project is on screen, so a question asked next is about what the user sees.
+ */
+async function toLocalProject(): Promise<void> {
+  if (currentRoute().kind !== 'cloud') return;
+  navigate('/');
+  // After the next paint; the timer covers a page that is not painting (hidden).
+  await new Promise<void>((done) => {
+    setTimeout(done, 100);
+    requestAnimationFrame(() => setTimeout(done, 0));
+  });
+}
 
 export function Toolbar() {
   const result = useBoxStore((s) => s.build.result);
@@ -77,13 +92,17 @@ export function Toolbar() {
   };
   const saveJson = () => downloadBlob(JSON.stringify(project, null, 2), projectFilename(project.name), 'application/json');
   const share = async () => {
-    const url = projectShareUrl(project);
-    history.replaceState(null, '', url);
+    // A link to `/`: the design travels in the link itself, whichever project it came from.
+    const onCloud = currentRoute().kind === 'cloud';
+    const url = projectShareUrl(project, onCloud ? `${location.origin}/` : undefined);
+    // At `/` the address bar holds the link too; a cloud project's address stays as it is.
+    if (!onCloud) history.replaceState(null, '', url);
     try {
       await navigator.clipboard.writeText(url);
       say('Share link copied');
     } catch {
-      say('Share link is in the address bar');
+      if (!onCloud) say('Share link is in the address bar');
+      else prompt('Copy this share link:', url);
     }
   };
   /** Open a saved project (.boxsmith.json / .json) or a 3MF exported from Boxsmith, which carries its design settings. */
@@ -99,6 +118,7 @@ export function Toolbar() {
     if (name.endsWith('.3mf') || (bytes[0] === 0x50 && bytes[1] === 0x4b)) {
       const read = readThreeMfDesign(bytes);
       if (read.ok) {
+        await toLocalProject();
         openProject(projectFromParams(read.params));
         say(`Loaded ${f.name}`);
       } else {
@@ -114,6 +134,7 @@ export function Toolbar() {
       }
       const parsed = parseProject(raw);
       if (!parsed) throw new Error('not a design');
+      await toLocalProject();
       openProject(parsed);
       say(`Loaded ${f.name}`);
     } catch {
@@ -136,8 +157,11 @@ export function Toolbar() {
           value=""
           onChange={(e) => {
             if (e.target.value === '__new__') {
-              if (project.boxes.length > 1 && !confirm('Start a new project? Your current boxes will be replaced.')) return;
-              openProject(projectFromParams({ ...DEFAULT_PARAMS, printer: params.printer }));
+              void (async () => {
+                await toLocalProject();
+                if (useProjectStore.getState().project.boxes.length > 1 && !confirm('Start a new project? Your current boxes will be replaced.')) return;
+                openProject(projectFromParams({ ...DEFAULT_PARAMS, printer: useBoxStore.getState().params.printer }));
+              })();
               return;
             }
             const pr = DESIGN_PRESETS.find((x) => x.id === e.target.value);
