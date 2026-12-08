@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { CLOUD_ENABLED } from '../../cloud/auth';
+import { closeSignIn, useSyncStore } from '../../cloud/sync';
 import { useAuthStore } from '../../store/useAuthStore';
 import { NewPasswordDialog } from './NewPasswordDialog';
 import { SignInDialog } from './SignInDialog';
@@ -18,6 +19,8 @@ export function AccountMenu() {
   const user = useAuthStore((s) => s.user);
   const status = useAuthStore((s) => s.status);
   const signOut = useAuthStore((s) => s.signOut);
+  /** Sign-in asked for by the app (a cloud project's page, or a session that ran out). */
+  const signInRequest = useSyncStore((s) => s.signIn);
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [signInOpen, setSignInOpen] = useState(false);
@@ -43,6 +46,11 @@ export function AccountMenu() {
   useEffect(() => {
     if (!user) setMenuOpen(false);
   }, [user]);
+
+  const closeSignInDialog = useCallback(() => {
+    setSignInOpen(false);
+    if (useSyncStore.getState().signIn) closeSignIn();
+  }, []);
 
   if (!CLOUD_ENABLED) return null;
 
@@ -103,7 +111,7 @@ export function AccountMenu() {
         </button>
       )}
 
-      <SignInDialog open={signInOpen} onClose={() => setSignInOpen(false)} />
+      <SignInDialog open={signInOpen || signInRequest !== null} message={signInRequest?.message} onClose={closeSignInDialog} />
       <NewPasswordDialog
         open={recovering || changePasswordOpen}
         mode={recovering ? 'recover' : 'change'}

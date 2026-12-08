@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { BOX_NAME_MAX, MAX_BOXES, MAX_QUANTITY, PROJECT_NAME_MAX } from '../../model/project';
 import { useProjectStore } from '../../store/useProjectStore';
+import { SaveStatus } from './SaveStatus';
 
 type OpenMenu = 'box' | 'add' | null;
 
@@ -147,6 +148,7 @@ export function ProjectBar() {
           }
         }}
       />
+      <SaveStatus />
       <div role="tablist" aria-label="Boxes in this project" className="box-chips">
         {project.boxes.map((b, i) => {
           const isActive = b.id === activeId;

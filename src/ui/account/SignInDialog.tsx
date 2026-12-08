@@ -6,7 +6,8 @@ type View = 'signin' | 'signup' | 'reset';
 
 const hasStrongPassword = (p: string) => p.length >= 10 && /[A-Za-z]/.test(p) && /\d/.test(p);
 
-export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+/** `message`: why the user is asked to sign in (e.g. to open a cloud project), shown above the form. */
+export function SignInDialog({ open, onClose, message }: { open: boolean; onClose: () => void; message?: string }) {
   const status = useAuthStore((s) => s.status);
   const googleEnabled = useAuthStore((s) => s.googleEnabled);
   const emailEnabled = useAuthStore((s) => s.emailEnabled);
@@ -174,6 +175,8 @@ export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => 
             ×
           </button>
         </div>
+
+        {message && !notice && <p className="auth-message">{message}</p>}
 
         {notice ? (
           <div className="auth-success">

@@ -2,6 +2,7 @@ import { useBoxStore } from './store/useBoxStore';
 import { Panel } from './ui/panel/Panel';
 import { Viewport } from './ui/viewer/Viewport';
 import { Toolbar } from './ui/Toolbar';
+import { CloudLayer } from './ui/project/CloudLayer';
 import { useEffect } from 'react';
 
 function StatusBar() {
@@ -52,6 +53,7 @@ export function App() {
       <Panel />
       <Viewport />
       <StatusBar />
+      <CloudLayer />
     </div>
   );
 }
