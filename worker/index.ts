@@ -1,11 +1,7 @@
 import { createAuth, validatePasswordStrength } from './auth';
 import type { WorkerEnv } from './env';
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { 'Content-Type': 'application/json' },
-  });
+import { json } from './http';
+import { handleProjects, isProjectsPath } from './projects';
 
 const PASSWORD_GUARDED_PATHS = new Set([
   '/api/auth/sign-up/email',
@@ -82,6 +78,10 @@ export default {
         if (weak) return weak;
       }
       return withRateLimitCode(await createAuth(env, request.url).handler(request));
+    }
+
+    if (isProjectsPath(pathname)) {
+      return handleProjects(request, env);
     }
 
     if (pathname.startsWith('/api/')) {
