@@ -17,11 +17,17 @@ export const newBoxId = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(4)), (n) => n.toString(16).padStart(2, '0')).join('');
 
 /**
- * Trim and cut to `max` UTF-16 units. A cut through an emoji would leave half of it (a lone surrogate), which
- * Postgres jsonb rejects, so that half goes too.
+ * Make a name safe to store in Postgres jsonb, then trim and cut it to `max` UTF-16 units. Control characters and
+ * lone surrogates (half an emoji) are removed wherever they are, and a cut through an emoji drops that half too.
  */
 export function cutName(s: string, max: number): string {
-  return s.trim().slice(0, max).replace(/[\uD800-\uDBFF]$/, '').trimEnd();
+  return s
+    .replace(/[\u0000-\u001F\u007F]/g, '')
+    .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
+    .trim()
+    .slice(0, max)
+    .replace(/[\uD800-\uDBFF]$/, '')
+    .trimEnd();
 }
 
 /** Trim, cut to `max` (not replace), and fall back only when nothing is left or the value is not a string. */

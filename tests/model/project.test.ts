@@ -134,6 +134,22 @@ describe('cutName', () => {
     expect(cutName('abc def', 4)).toBe('abc');
     expect(cutName('ab 😀', 4)).toBe('ab');
   });
+
+  it('removes control characters and lone surrogates anywhere, which Postgres jsonb rejects or mangles', () => {
+    expect(cutName('a\u0000b\uDC00c\uD800d', 80)).toBe('abcd');
+    expect(cutName('\u0007Tray\u007F\n', 80)).toBe('Tray');
+    expect(cutName('😀\uD83D', 80)).toBe('😀');
+    expect(cutName('\uDE00😀', 80)).toBe('😀');
+    // Removed before cutting, so they do not use up the length.
+    expect(cutName(`${'\u0000'.repeat(10)}${'a'.repeat(80)}`, 80)).toBe('a'.repeat(80));
+  });
+
+  it('makes a name of only control characters fall back to the default', () => {
+    expect(parseProject({ name: '\u0000\u0001', boxes: [{ id: 'a', name: '\uD800', params: {} }] })).toMatchObject({
+      name: 'Untitled project',
+      boxes: [{ name: 'Box' }],
+    });
+  });
 });
 
 describe('isNewerFormat', () => {
