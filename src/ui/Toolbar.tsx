@@ -1,14 +1,16 @@
 import { useRef, useState } from 'react';
 import { useBoxStore } from '../store/useBoxStore';
+import { useProjectStore } from '../store/useProjectStore';
 import { DEFAULT_PARAMS, parseParams } from '../model/schema';
+import { isNewerFormat, parseProject, projectFromParams } from '../model/project';
 import { DESIGN_PRESETS } from '../model/presets';
-import { shareUrl } from '../model/urlState';
+import { projectShareUrl } from '../model/urlState';
 import { encodeStl } from '../export/stl';
 import { centreOnBed, encodeThreeMfObjects, readThreeMfDesign } from '../export/threemf';
 import { geometryWorker } from '../worker/client';
 import { useViewStore } from '../store/useViewStore';
 import { THEMES } from './themes';
-import { downloadBlob, exportFilename } from '../export/download';
+import { downloadBlob, exportFilename, projectFilename } from '../export/download';
 import { SHARE_ENDPOINT, SLICERS, launchSlicer, uploadForSlicer, type Slicer } from '../export/openInSlicer';
 import { OpenInSlicer } from './OpenInSlicer';
 import type { BuildResult } from '../geometry/assemble';
@@ -21,6 +23,9 @@ export function Toolbar() {
   const redo = useBoxStore((s) => s.redo);
   const canUndo = useBoxStore((s) => s.history.past.length > 0);
   const canRedo = useBoxStore((s) => s.history.future.length > 0);
+  const project = useProjectStore((s) => s.project);
+  const activeId = useProjectStore((s) => s.activeId);
+  const openProject = useProjectStore((s) => s.openProject);
   const themeId = useViewStore((s) => s.themeId);
   const setView = useViewStore((s) => s.set);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -29,6 +34,9 @@ export function Toolbar() {
     setToast(m);
     setTimeout(() => setToast(null), 2500);
   };
+
+  const activeBox = project.boxes.find((b) => b.id === activeId);
+  const boxPrefix = project.boxes.length > 1 ? activeBox?.name : undefined;
 
   const [busy, setBusy] = useState(false);
   /** Exports always rebuild at full quality from the current parameters, never from a preview or stale result. */
@@ -42,22 +50,22 @@ export function Toolbar() {
       setBusy(false);
     }
   };
-  const exportStl = () => withFresh((r) => downloadBlob(encodeStl(r.positions, r.indices), exportFilename(params, 'stl'), 'model/stl'));
-  const exportLidStl = () => withFresh((r) => r.lid && downloadBlob(encodeStl(r.lid.positions, r.lid.indices), exportFilename(params, 'lid.stl'), 'model/stl'));
+  const exportStl = () => withFresh((r) => downloadBlob(encodeStl(r.positions, r.indices), exportFilename(params, 'stl', boxPrefix), 'model/stl'));
+  const exportLidStl = () => withFresh((r) => r.lid && downloadBlob(encodeStl(r.lid.positions, r.lid.indices), exportFilename(params, 'lid.stl', boxPrefix), 'model/stl'));
   const build3mf = (r: BuildResult) => {
-    const title = exportFilename(params, '').slice(0, -1);
+    const title = exportFilename(params, '', boxPrefix).slice(0, -1);
     const objects = [{ name: title, positions: r.positions, indices: r.indices }];
     if (r.lid) objects.push({ name: `${title} lid`, positions: r.lid.positions, indices: r.lid.indices });
     const place = centreOnBed(objects, { x: params.printer.bedX, y: params.printer.bedY });
     return encodeThreeMfObjects(objects, { title, place, design: params });
   };
-  const export3mf = () => withFresh((r) => downloadBlob(build3mf(r) as BlobPart, exportFilename(params, '3mf'), 'model/3mf'));
+  const export3mf = () => withFresh((r) => downloadBlob(build3mf(r) as BlobPart, exportFilename(params, '3mf', boxPrefix), 'model/3mf'));
   const openInSlicer = async (slicer: Slicer) => {
     const label = SLICERS.find((x) => x.id === slicer)?.label ?? slicer;
     setBusy(true);
     try {
       const r = await geometryWorker().build(params, 'full');
-      const url = await uploadForSlicer(build3mf(r), exportFilename(params, '3mf'));
+      const url = await uploadForSlicer(build3mf(r), exportFilename(params, '3mf', boxPrefix));
       launchSlicer(slicer, url);
       say(`Opening ${label}... if nothing happens, check it is installed`);
     } catch (e) {
@@ -66,9 +74,9 @@ export function Toolbar() {
       setBusy(false);
     }
   };
-  const saveJson = () => downloadBlob(JSON.stringify(params, null, 2), exportFilename(params, 'box.json'), 'application/json');
+  const saveJson = () => downloadBlob(JSON.stringify(project, null, 2), projectFilename(project.name), 'application/json');
   const share = async () => {
-    const url = shareUrl(params);
+    const url = projectShareUrl(project);
     history.replaceState(null, '', url);
     try {
       await navigator.clipboard.writeText(url);
@@ -77,12 +85,12 @@ export function Toolbar() {
       say('Share link is in the address bar');
     }
   };
-  /** Open a saved design (.json) or a 3MF exported from Boxsmith, which carries its design settings. */
+  /** Open a saved project (.boxsmith.json / .json) or a 3MF exported from Boxsmith, which carries its design settings. */
   const openFile = async (f: File | undefined) => {
     if (!f) return;
     const name = f.name.toLowerCase();
     if (name.endsWith('.stl')) {
-      say('STL files only hold the shape — open the saved .json or a 3MF exported from Boxsmith');
+      say('STL files only hold the shape — open a saved .boxsmith.json, .json or a 3MF exported from Boxsmith');
       return;
     }
     const bytes = new Uint8Array(await f.arrayBuffer());
@@ -90,7 +98,7 @@ export function Toolbar() {
     if (name.endsWith('.3mf') || (bytes[0] === 0x50 && bytes[1] === 0x4b)) {
       const read = readThreeMfDesign(bytes);
       if (read.ok) {
-        load(read.params);
+        openProject(projectFromParams(read.params));
         say(`Loaded ${f.name}`);
       } else {
         say(read.reason === 'no-design' ? 'This 3MF has no Boxsmith settings — only 3MFs exported from Boxsmith can be reopened' : 'That file is not a 3MF');
@@ -99,8 +107,13 @@ export function Toolbar() {
     }
     try {
       const raw = JSON.parse(new TextDecoder().decode(bytes));
-      if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('not a design');
-      load(parseParams(raw));
+      if (isNewerFormat(raw)) {
+        say('That file was saved by a newer version of Boxsmith');
+        return;
+      }
+      const parsed = parseProject(raw);
+      if (!parsed) throw new Error('not a design');
+      openProject(parsed);
       say(`Loaded ${f.name}`);
     } catch {
       say('That file is not a box design');
@@ -121,14 +134,22 @@ export function Toolbar() {
           aria-label="Presets"
           value=""
           onChange={(e) => {
+            if (e.target.value === '__new__') {
+              if (project.boxes.length > 1 && !confirm('Start a new project? Your current boxes will be replaced.')) return;
+              openProject(projectFromParams({ ...DEFAULT_PARAMS, printer: params.printer }));
+              return;
+            }
             const pr = DESIGN_PRESETS.find((x) => x.id === e.target.value);
             if (pr) load(parseParams({ ...DEFAULT_PARAMS, ...pr.params, printer: params.printer }));
           }}
         >
           <option value="" disabled>Presets…</option>
-          {DESIGN_PRESETS.map((pr) => (
-            <option key={pr.id} value={pr.id}>{pr.label}</option>
-          ))}
+          <option value="__new__">New project</option>
+          <optgroup label="Box presets">
+            {DESIGN_PRESETS.map((pr) => (
+              <option key={pr.id} value={pr.id}>{pr.label}</option>
+            ))}
+          </optgroup>
         </select>
         <select aria-label="Colour theme" className="theme-select" value={themeId} onChange={(e) => setView({ themeId: e.target.value })}>
           {THEMES.map((t) => (
@@ -137,11 +158,11 @@ export function Toolbar() {
         </select>
         <button className="ghost" onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
         <button className="ghost" onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
-        <button className="ghost" onClick={() => fileRef.current?.click()} title="Open a saved design (.json) or a 3MF exported from Boxsmith">Open</button>
-        <button className="ghost" onClick={saveJson}>Save</button>
+        <button className="ghost" onClick={() => fileRef.current?.click()} title="Open a saved project (.boxsmith.json), box (.json) or a 3MF exported from Boxsmith">Open</button>
+        <button className="ghost" onClick={saveJson} title="Save project as .boxsmith.json">Save</button>
         <input ref={fileRef} type="file" accept=".json,.3mf,application/json,model/3mf" hidden onChange={(e) => { void openFile(e.target.files?.[0]); e.target.value = ''; }} />
-        <button className="ghost" onClick={share}>Share</button>
-        <button className="ghost" onClick={() => load({ ...DEFAULT_PARAMS, printer: params.printer })}>Reset</button>
+        <button className="ghost" onClick={share} title="Copy a share link for the whole project">Share</button>
+        <button className="ghost" onClick={() => load({ ...DEFAULT_PARAMS, printer: params.printer })} title="Reset the active box to defaults">Reset</button>
         <button className="ghost" onClick={exportStl} disabled={!result || busy}>{result?.lid ? 'Box STL' : 'STL'}</button>
         {result?.lid && <button className="ghost" onClick={exportLidStl} disabled={busy}>Lid STL</button>}
         {SHARE_ENDPOINT && <OpenInSlicer onOpen={openInSlicer} disabled={!result || busy} />}
