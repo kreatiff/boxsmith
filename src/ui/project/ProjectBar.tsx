@@ -55,10 +55,13 @@ export function ProjectBar() {
 
   useEffect(() => {
     setOpenMenu(null);
+  }, [activeId]);
+
+  useEffect(() => {
     if (editingId && !project.boxes.some((b) => b.id === editingId)) {
       setEditingId(null);
     }
-  }, [activeId, editingId, project.boxes]);
+  }, [editingId, project.boxes]);
 
   const startRename = (id: string, currentName: string) => {
     setOpenMenu(null);
