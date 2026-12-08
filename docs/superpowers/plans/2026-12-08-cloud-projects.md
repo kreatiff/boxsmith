@@ -4,11 +4,11 @@
 >
 > **Scope note:** this plan covers three subsystems. Phase 1 is written step by step and can start now. Phases 2–5 are specified at task level: files, schema, SQL, rules and tests. Expand each into a step-by-step plan when you start it, because some depend on the open questions in §2.
 
-**Goal:** Group several boxes into a *project*. Check that the boxes in a project fit together (stacked, or one inside another). Let people sign in and keep their projects in Supabase as JSON text. The app keeps working with no account.
+**Goal:** Group several boxes into a *project*. Check that the boxes in a project fit together (stacked, or one inside another). Let people sign in and keep their projects in Cloudflare D1 as JSON text. The app keeps working with no account.
 
-**Architecture:** A new `Project` document (Zod schema) holds the boxes and their relations. It is the single format for autosave, project files, share links, 3MF metadata and the database row. The existing `useBoxStore` stays the editor for the *active* box; a new `useProjectStore` owns the project and swaps boxes in and out of the editor. Cloud saving is client-only: `supabase-js` in the browser, with a publishable key and Row Level Security, and no server code of our own apart from one Edge Function for account deletion. Compatibility checks are pure functions over `derive()` output. They give instant results, and an on-demand Manifold interference test in the geometry worker backs them up.
+**Architecture:** A new `Project` document (Zod schema) holds the boxes and their relations. It is the single format for autosave, project files, share links, 3MF metadata and the database row. The existing `useBoxStore` stays the editor for the *active* box; a new `useProjectStore` owns the project and swaps boxes in and out of the editor. Cloud saving runs through same-origin `/api/*` routes on the existing Cloudflare Worker (`worker/index.ts`, alongside static Workers Assets), backed by Cloudflare D1 and Better Auth with `HttpOnly` session cookies and explicit `owner_id` ownership checks. Compatibility checks are pure functions over `derive()` output. They give instant results, and an on-demand Manifold interference test in the geometry worker backs them up.
 
-**Tech stack:** Existing Vite 8 + React 19 + Zustand 5 + Zod 4 + fflate + manifold-3d, plus `@supabase/supabase-js` (lazy-loaded), Supabase Postgres + Auth, and the Supabase CLI for migrations and types.
+**Tech stack:** Existing Vite 8 + React 19 + Zustand 5 + Zod 4 + fflate + manifold-3d + Cloudflare Workers Assets (`wrangler`), plus `better-auth` on Cloudflare Workers + Cloudflare D1 (SQLite), Resend (or Cloudflare Email Service) for auth emails, and Wrangler D1 migrations.
 
 ---
 
@@ -16,41 +16,41 @@
 
 | # | Decision | Recommendation | Why |
 |---|---|---|---|
-| D1 | Store JSON or share URLs? | **JSON, in a `jsonb` column.** | A share URL is just `base64url(JSON)` (see `src/model/urlState.ts`), so storing it adds 33 % size and removes validation and querying. With `jsonb`, Postgres can check the shape and size, you can query it later (e.g. "how many hinged lids"), and the app rebuilds the URL from it whenever needed. |
-| D2 | Table layout | **One row per project; the whole project (all boxes and relations) is one `doc jsonb`.** | Saving and loading become a single row write or read, in the same format as files and links. A 10-box project is about 20 KB. Split boxes into their own table only if real-time co-editing arrives (D5). |
+| D1 | Store JSON or share URLs? | **JSON text, in a D1 `text` column checked with `json_valid()`.** | A share URL is just `base64url(JSON)` (see `src/model/urlState.ts`), so storing it adds 33 % size and removes validation and querying. With SQLite JSON checks, D1 enforces valid object shape and `< 256 KB` size, lets us compute `box_count` as a generated column, and lets the app rebuild the URL whenever needed. |
+| D2 | Table layout | **One row per project; the whole project (all boxes and relations) is one `doc text` JSON column.** | Saving and loading become a single row write or read, in the same format as files and links. A 10-box project is about 20 KB. Split boxes into their own table only if real-time co-editing arrives (D5). |
 | D3 | Single designs | **Every saved design is a project.** A plain box is a one-box project. | One code path, one list of "my projects", one share mechanism. |
 | D4 | Accounts | **Optional.** Signed out, the app works exactly as today (local autosave, files, links). Signing in adds cloud save, My projects and short share links. | Keeps the "no account needed" promise in the README for people who just want one box. |
-| D5 | "Multi-user" meaning | **Confirmed: each person has an account and private projects; others can *view* a project through a share link and copy it.** No joint editing. | Owner-only RLS is simple and safe. |
-| D6 | Sign-in methods | **Confirmed: Google, email magic link, and email + password.** | Two of the three send email (confirmation, magic link, password reset), so **custom SMTP is required from day one**: Supabase's built-in sender only delivers to your own org's team members (Phase 2). |
-| D7 | Where the backend lives | **No new Worker.** The browser talks to Supabase directly; RLS is the security boundary. | The site stays a static Workers Assets deploy. The publishable key is public by design. |
+| D5 | "Multi-user" meaning | **Confirmed: each person has an account and private projects; others can *view* a project through a share link and copy it.** No joint editing. | Owner-scoped Worker queries (`WHERE id = ? AND owner_id = ?`) are simple and safe. |
+| D6 | Sign-in methods | **Confirmed: Google, email magic link, and email + password.** | Two of the three send email (confirmation, magic link, password reset), handled by Better Auth calling Resend (or Cloudflare Email Service) from the Worker (Phase 2). |
+| D7 | Where the backend lives | **Same Cloudflare Worker (`boxsmith.1pod.top`) via `assets.run_worker_first: ["/api/*"]`.** | Same-origin `/api/*` with `HttpOnly` session cookies, zero CORS config, and one `npm run deploy` for both static assets and API. |
 | D8 | What "fit together" means | **Confirmed: all three.** `stack` (A sits on B) and `inside` (A is an insert in B) in Phase 4. Drawer layout (boxes side by side in a container) in Phase 5, because it needs its own 2D editor. | Stacking already exists in the geometry (lip/recess). |
-| D9 | Version history | **Per box: automatic snapshots while you edit, plus named versions you save yourself. Restore, or copy a version into a new box.** Stored in IndexedDB for local projects and in a `box_versions` table for cloud projects (Phase 3b). | Kept out of the project document, so autosave stays small. The table cascades with its project, so deleting a project removes its history. |
+| D9 | Version history | **Per box: automatic snapshots while you edit, plus named versions you save yourself. Restore, or copy a version into a new box.** Stored in IndexedDB for local projects and in a `box_versions` table in D1 for cloud projects (Phase 3b). | Kept out of the project document, so autosave stays small. The table cascades with its project (`ON DELETE CASCADE`), so deleting a project removes its history. |
 
 ## 2. Answers (2026-12-08)
 
 1. **Fit:** all three (stack, inside, drawer layout).
 2. **Sign-in:** Google, email magic link, email + password.
 3. **Sharing:** view only.
-4. **Supabase plan:** Free. Consequences to live with:
-   - The project **pauses after 7 days without activity**, which breaks sign-in until someone restores it from the dashboard.
-   - **No automatic daily backups.** Mitigated by "Download all my projects" (Phase 3) and an optional scheduled `supabase db dump`.
-   - Leaked-password checking (HaveIBeenPwned) is a paid feature, so it is off.
+4. **Cloudflare Workers + D1 plan:** Free tier (switched from Supabase Free after hitting its 2-active-project limit). Benefits and limits:
+   - **Never pauses after inactivity** (5M rows read/day, 100k rows written/day, 5 GB storage across up to 10 DBs).
+   - **No automatic daily backups on Free tier** beyond D1 Time Travel (7 days on Free, 30 days on Paid). Mitigated by "Download all my projects" (Phase 3) and optional scheduled `wrangler d1 export`.
+   - Leaked-password checking is not built in; Better Auth enforces minimum 10 chars with letters + digits + Cloudflare Turnstile bot protection.
 
 ## 3. Architecture
 
 ```
-Browser: boxsmith.1pod.top (static, Workers Assets, SPA fallback)
+Browser: boxsmith.1pod.top (Workers Assets + Worker API)
  ├─ useBoxStore ............ editor for the ACTIVE box (unchanged panels, undo/redo)
  ├─ useProjectStore ........ Project doc: name, boxes[], relations[]; localStorage autosave
  │    └─ parks each box's undo history while another box is active
  ├─ model/compat.ts ........ rules over derive(): stack + inside → Issue[] with one-click fixes
  ├─ geometry worker ........ buildBox (per-box cache) + checkFit (Manifold interference)
- └─ cloud/ (lazy import) ... supabase-js, PKCE
-        ├─ Supabase Auth (Google, magic link, email + password; custom SMTP; Turnstile)
-        └─ Postgres: projects(doc jsonb, revision, share_id) + RLS
-                     box_versions(project_id, box_id, params) + RLS   ← version history (Phase 3b)
-                     get_shared_project(share_id)   ← the only anonymous read path
-            Edge Function delete-account            ← deletes the auth user; projects cascade
+ └─ /api/* (same-origin Worker) ... worker/index.ts + Better Auth + Cloudflare D1
+        ├─ Better Auth (/api/auth/*: Google, magic link, email + password; Resend; Turnstile)
+        └─ D1 SQLite: user/session/account/verification (Better Auth)
+                      projects(doc text, revision, share_id)  ← owner-scoped API
+                      box_versions(project_id, box_id, params) ← version history (Phase 3b)
+                      GET /api/shared/:shareId                 ← the only anonymous read path
 ```
 
 **One document, many uses.** `Project` (format 2) is what goes into localStorage, `.boxsmith.json` files, `#P=` links (deflate + base64url), `projects.doc`, and the zip of exports. Old single-box inputs (`#p=` links, old `.json` saves, 3MF `design.json` format 1) are wrapped into a one-box project by `parseProject`.
@@ -67,19 +67,18 @@ Browser: boxsmith.1pod.top (static, Workers Assets, SPA fallback)
 | `src/ui/project/ProjectBar.tsx` | create | project name, box chips, add/duplicate/delete, save status |
 | `src/ui/panel/Panel.tsx` | modify | render `<ProjectBar/>` above the sections |
 | `src/ui/Toolbar.tsx` | modify | Save/Open/Share work on projects |
-| `src/cloud/supabase.ts` | create (P2) | lazy client, `CLOUD_ENABLED` |
-| `src/cloud/database.types.ts` | generate (P2) | `supabase gen types` output |
-| `src/store/useAuthStore.ts` | create (P2) | session, user, sign in/out |
-| `src/ui/account/AccountMenu.tsx`, `SignInDialog.tsx` | create (P2) | auth UI |
-| `supabase/migrations/20261208000000_projects.sql` | create (P2) | table, RLS, triggers, share RPC |
-| `src/cloud/projects.ts` | create (P3) | list/load/create/save/delete/share |
+| `src/cloud/auth.ts` | create (P2) | zero-dep fetch client for `/api/auth/*`, `CLOUD_ENABLED` |
+| `worker/index.ts`, `worker/auth.ts`, `worker/email.ts`, `worker/env.ts` | create (P2) | Worker entrypoint (`/api/auth/*`, `/api/health`, `/api/projects/*`), Better Auth + D1 + Resend |
+| `src/store/useAuthStore.ts` | create (P2) | session, user, sign in/up/out, password reset |
+| `src/ui/account/AccountMenu.tsx`, `SignInDialog.tsx`, `NewPasswordDialog.tsx`, `TurnstileWidget.tsx` | create (P2) | auth UI |
+| `migrations/0001_init.sql` | create (P2) | Better Auth tables + `projects` table + 500-project trigger |
+| `src/cloud/projects.ts` | create (P3) | list/load/create/save/delete/share via `/api/projects/*` |
 | `src/cloud/autosave.ts` | create (P3) | debounced cloud save, revision conflicts, offline retry |
 | `src/router.ts` | create (P3) | `/`, `/p/<id>`, `/s/<shareId>` |
 | `src/ui/account/ProjectsDialog.tsx` | create (P3) | My projects list with client-drawn footprints |
-| `supabase/functions/delete-account/index.ts` | create (P3) | account deletion |
-| `src/history/rules.ts`, `describe.ts`, `store.ts`, `localStore.ts`, `cloudStore.ts`, `recorder.ts` | create (P3b) | box version snapshots, retention, change summaries, IndexedDB/Supabase storage |
+| `src/history/rules.ts`, `describe.ts`, `store.ts`, `localStore.ts`, `cloudStore.ts`, `recorder.ts` | create (P3b) | box version snapshots, retention, change summaries, IndexedDB/D1 storage |
 | `src/ui/history/HistoryPanel.tsx`, `VersionBanner.tsx` | create (P3b) | version list, preview, restore |
-| `supabase/migrations/20261209000000_box_versions.sql` | create (P3b) | versions table, RLS through project ownership, caps |
+| `migrations/0002_box_versions.sql` | create (P3b) | `box_versions` table in D1 |
 | `src/model/fit.ts` | create (P4) | rounded-rect signed distance, compartments, headroom |
 | `src/model/compat.ts` | create (P4) | `checkProject()`, `applyFix()`, "add matching box" helpers |
 | `src/ui/project/IssuesPanel.tsx` | create (P4) | issues list + Fix buttons; badges on box chips |
@@ -634,174 +633,107 @@ export function ProjectBar() {
 
 ---
 
-## Phase 2: Supabase foundation (task level)
+## Phase 2: Cloudflare D1 + Better Auth foundation (task level)
 
-### Task 2.1: Create the Supabase project (user approval needed: it creates resources in your org)
+### Task 2.1: Create the D1 database and configure Workers + Assets
 
-- Create the project **`boxsmith`** in org **Kreatiff** (free tier; pick the region nearest most users). You can do this from the dashboard, or I can do it through the Supabase MCP `create_project` after you confirm the cost.
-- Run `npx supabase init` in the repo (adds `supabase/config.toml`), then `npx supabase link --project-ref <ref>`.
-- Auth settings:
-  - **Site URL:** `https://boxsmith.1pod.top`
-  - **Redirect URLs:** `https://boxsmith.1pod.top/**`, `http://localhost:5173/**`, `http://localhost:5179/**`
-- **Custom SMTP first** (both email methods need it). The built-in sender only delivers to org team members, at a few messages an hour.
-  - Resend works through SMTP. It needs SPF/DKIM records on a sending domain such as `auth.1pod.top` in Cloudflare DNS.
-  - Set the From name to "Boxsmith" and raise the Auth email rate limit from the 30/hour default once deliverability is confirmed.
-- Providers:
-  - **Google:** OAuth client in Google Cloud (consent screen "Boxsmith", scopes `email` and `profile` only); callback `https://<ref>.supabase.co/auth/v1/callback`.
-  - **Email:** turn on **Confirm email**, magic link (OTP) and password sign-in. Set the minimum password length to 10 and require letters and digits.
-  - Accounts with the same verified email are linked automatically, so a person who signed up with a password can later use Google.
-- Email templates: confirm sign-up, magic link, reset password. Keep them short with no marketing copy; Supabase's deliverability guide warns that it hurts.
-- **CAPTCHA:** Cloudflare Turnstile, because the site is already on Cloudflare. Supabase applies it to sign-up, sign-in and password reset. The widget goes in `SignInDialog`.
+- Create D1 database `boxsmith` in Oceania (`npx wrangler d1 create boxsmith --location oc --binding DB`).
+- Update `wrangler.jsonc`:
+  - Set `"main": "worker/index.ts"`, `"compatibility_flags": ["nodejs_compat"]`, and `"assets": { "directory": "./dist", "binding": "ASSETS", "not_found_handling": "single-page-application", "run_worker_first": ["/api/*"] }`.
+  - Bind `DB` (`database_name: "boxsmith"`, `migrations_dir: "migrations"`) and enable `observability` logs + traces.
+- Configure secrets in Wrangler (`wrangler secret put`) for production and `.dev.vars` (gitignored) for local dev:
+  - `BETTER_AUTH_SECRET`: 32+ random bytes.
+  - `RESEND_API_KEY` + `EMAIL_FROM` (`Boxsmith <auth@1pod.top>`, verified SPF/DKIM in Cloudflare DNS) for confirmation, magic link, and password reset emails (logs locally in dev when unset).
+  - `GOOGLE_CLIENT_ID` + `GOOGLE_CLIENT_SECRET`: Google Cloud OAuth client (consent screen "Boxsmith", scopes `email` and `profile` only); callback `https://boxsmith.1pod.top/api/auth/callback/google` (and `http://localhost:5173/api/auth/callback/google` for dev).
+  - **CAPTCHA:** Cloudflare Turnstile (`TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`), verified via Better Auth's `captcha` plugin on email auth routes (`x-captcha-response` header).
 
-### Task 2.2: Migration (complete SQL)
+### Task 2.2: D1 schema migration (`migrations/0001_init.sql`)
 
-`supabase/migrations/20261208000000_projects.sql`:
+Combines Better Auth's core SQLite tables (`user`, `session`, `account`, `verification` + indexes) with `projects`:
 
 ```sql
-create table public.projects (
-  id          uuid primary key default gen_random_uuid(),
-  owner_id    uuid not null default auth.uid() references auth.users (id) on delete cascade,
-  name        text not null default 'Untitled project' check (char_length(name) between 1 and 120),
-  doc         jsonb not null check (
-                jsonb_typeof(doc) = 'object'
-                and jsonb_typeof(doc -> 'boxes') = 'array'
-                and pg_column_size(doc) < 262144),             -- 256 KB; a 50-box project is about 100 KB
-  box_count   int generated always as (jsonb_array_length(doc -> 'boxes')) stored,
-  revision    int not null default 1,                          -- bumped by trigger; optimistic concurrency
-  share_id    uuid unique,                                     -- null = private; set = viewable at /s/<share_id>
-  created_at  timestamptz not null default now(),
-  updated_at  timestamptz not null default now()
+CREATE TABLE IF NOT EXISTS "projects" (
+  "id" text PRIMARY KEY NOT NULL,
+  "owner_id" text NOT NULL REFERENCES "user" ("id") ON DELETE CASCADE,
+  "name" text NOT NULL DEFAULT 'Untitled project' CHECK (length("name") BETWEEN 1 AND 120),
+  "doc" text NOT NULL CHECK (
+    json_valid("doc")
+    AND json_type("doc") = 'object'
+    AND json_type("doc", '$.boxes') = 'array'
+    AND length(CAST("doc" AS BLOB)) < 262144
+  ),
+  "box_count" integer GENERATED ALWAYS AS (
+    CASE WHEN json_type("doc", '$.boxes') = 'array'
+    THEN json_array_length("doc", '$.boxes') ELSE 0 END
+  ) STORED,
+  "revision" integer NOT NULL DEFAULT 1,
+  "share_id" text UNIQUE,
+  "created_at" text NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  "updated_at" text NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
-create index projects_owner_updated_idx on public.projects (owner_id, updated_at desc);
+CREATE INDEX IF NOT EXISTS "projects_owner_updated_idx" ON "projects" ("owner_id", "updated_at" DESC);
 
-alter table public.projects enable row level security;
-create policy "read own projects"   on public.projects for select to authenticated using ((select auth.uid()) = owner_id);
-create policy "create own projects" on public.projects for insert to authenticated with check ((select auth.uid()) = owner_id);
-create policy "update own projects" on public.projects for update to authenticated
-  using ((select auth.uid()) = owner_id) with check ((select auth.uid()) = owner_id);
-create policy "delete own projects" on public.projects for delete to authenticated using ((select auth.uid()) = owner_id);
-
-create function public.projects_before_update() returns trigger language plpgsql set search_path = '' as $$
-begin
-  new.revision   := old.revision + 1;
-  new.updated_at := now();
-  new.created_at := old.created_at;
-  return new;
-end $$;
-create trigger projects_before_update before update on public.projects
-  for each row execute function public.projects_before_update();
-
--- Stops one account filling a free-tier database.
-create function public.projects_limit() returns trigger language plpgsql security definer set search_path = '' as $$
-begin
-  if (select count(*) from public.projects where owner_id = new.owner_id) >= 500 then
-    raise exception 'You have reached the limit of 500 projects' using errcode = 'P0001';
-  end if;
-  return new;
-end $$;
-create trigger projects_limit before insert on public.projects for each row execute function public.projects_limit();
-
--- The only anonymous read path: one project by its share id. A table policy for "shared" rows would let
--- anyone LIST every shared project through the REST API; a function that needs the id does not.
-create function public.get_shared_project(p_share_id uuid)
-returns table (name text, doc jsonb, updated_at timestamptz)
-language sql stable security definer set search_path = '' as $$
-  select p.name, p.doc, p.updated_at from public.projects p where p.share_id = p_share_id;
-$$;
-revoke all on function public.get_shared_project(uuid) from public;
-grant execute on function public.get_shared_project(uuid) to anon, authenticated;
+CREATE TRIGGER IF NOT EXISTS "projects_limit"
+BEFORE INSERT ON "projects"
+FOR EACH ROW
+WHEN (SELECT count(*) FROM "projects" WHERE "owner_id" = NEW."owner_id") >= 500
+BEGIN
+  SELECT RAISE(ABORT, 'You have reached the limit of 500 projects');
+END;
 ```
 
-Apply with `npx supabase db push` (or MCP `apply_migration`). Then run the MCP `get_advisors` security check and fix anything it flags. Generate types with `npx supabase gen types typescript --linked > src/cloud/database.types.ts`.
+Apply locally and remotely with `npx wrangler d1 migrations apply boxsmith --local` / `--remote`, and run `npx wrangler types` to generate `worker-configuration.d.ts`.
 
-**RLS test** (`supabase/tests/projects_rls.test.sql`, pgTAP via `npx supabase test db` when Docker is available; otherwise a `scripts/rls-check.mjs` run against the hosted project with two throwaway test users). It must prove all of these:
-- user B cannot select, update or delete user A's project
-- anon cannot select from `projects` at all
-- `get_shared_project` returns a row only for a matching `share_id`
-- an update with a stale revision filter changes 0 rows
-- the 501st insert fails
+### Task 2.3: Worker API, client, and auth UI
 
-### Task 2.3: Client and auth UI
-
-- `npm install @supabase/supabase-js`. Add `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` (`sb_publishable_…`) to `.env.production`. Both are public values protected by RLS, so they are safe to commit, like `VITE_SHARE_ENDPOINT`. Type them in `src/vite-env.d.ts`.
-- `src/cloud/supabase.ts`:
-
-```ts
-import type { SupabaseClient } from '@supabase/supabase-js';
-import type { Database } from './database.types';
-
-const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
-/** Without the env vars (forks, local builds) the account UI is hidden and the app works as before. */
-export const CLOUD_ENABLED = Boolean(url && key);
-
-let client: Promise<SupabaseClient<Database>> | null = null;
-/** Loaded on demand so signed-out visitors don't download supabase-js. */
-export function supabase(): Promise<SupabaseClient<Database>> {
-  if (!CLOUD_ENABLED) return Promise.reject(new Error('Cloud saving is not configured'));
-  client ??= import('@supabase/supabase-js').then(({ createClient }) =>
-    // PKCE puts ?code= in the query string, so it never collides with our #p= / #P= hashes (implicit flow would).
-    createClient<Database>(url!, key!, { auth: { flowType: 'pkce', detectSessionInUrl: true, persistSession: true } }),
-  );
-  return client;
-}
-
-/** Load the client at startup only when it matters: a returning session or an OAuth redirect. */
-export const shouldInitAtStartup = () =>
-  CLOUD_ENABLED && (new URLSearchParams(location.search).has('code') || Object.keys(localStorage).some((k) => k.startsWith('sb-') && k.endsWith('-auth-token')));
-```
-
-- `src/store/useAuthStore.ts`: `{ user: User | null; status: 'unknown' | 'signed-out' | 'signed-in' | 'recovering' }`. It subscribes to `onAuthStateChange`; the `PASSWORD_RECOVERY` event sets `status: 'recovering'`. It exposes:
-  - `signInWithGoogle()`: `signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname } })`
-  - `sendMagicLink(email, captchaToken)`: `signInWithOtp({ email, options: { emailRedirectTo, captchaToken } })`
-  - `signUp(email, password, captchaToken)` (the confirmation email is sent; the user is signed in only after confirming)
-  - `signInWithPassword(email, password, captchaToken)`
-  - `sendPasswordReset(email, captchaToken)`: `resetPasswordForEmail(email, { redirectTo: origin + '/' , captchaToken })`
-  - `setNewPassword(password)`: `updateUser({ password })`, after recovery
-  - `signOut()`
-
-  After any redirect, remove `?code` with `history.replaceState`.
+- `npm install better-auth`. Add `VITE_CLOUD_ENABLED=true` (and optional `VITE_TURNSTILE_SITE_KEY`) to `.env.production` (safe to commit; without it, forks/local builds hide the account UI). Type them in `src/vite-env.d.ts`.
+- `worker/auth.ts` + `worker/index.ts` + `worker/email.ts`:
+  - `betterAuth({ database: env.DB, basePath: '/api/auth', emailAndPassword: { enabled: true, minPasswordLength: 10, requireEmailVerification: true }, socialProviders: { google }, user: { deleteUser: { enabled: true } }, plugins: [magicLink, captcha] })`.
+  - Enforce letter + digit password strength (`validatePasswordStrength`) on sign-up, password reset, and password change.
+  - `GET /api/health` (DB ping), `GET /api/auth/capabilities` (Google/Turnstile availability), `/api/auth/*` (Better Auth handler), non-`/api/*` → `env.ASSETS.fetch(request)`.
+- `src/cloud/auth.ts`: zero-dependency `fetch` wrapper for `/api/auth/*` (`credentials: 'same-origin'`, `x-captcha-response` header) and `shouldInitAtStartup()` (`?token=` / `?reset=1` or `boxsmith:auth:hint` in `localStorage` so signed-out visitors make zero auth network calls on page load).
+- `src/store/useAuthStore.ts`: `{ user: AuthUser | null; status: 'unknown' | 'signed-out' | 'signed-in' | 'recovering'; resetToken: string | null; googleEnabled: boolean }`. It exposes:
+  - `signInWithGoogle()`, `sendMagicLink(email, captchaToken)`, `signUp(email, password, captchaToken)`, `signInWithPassword(email, password, captchaToken)`, `resendConfirmation(email, captchaToken)`, `sendPasswordReset(email, captchaToken)`, `resetPasswordWithToken(newPassword)`, `changePassword(currentPassword, newPassword)`, `signOut()`.
+  - Detects `?token=` / `?reset=1` redirects and strips auth params with `history.replaceState` while preserving `#P=`/`#p=` hashes.
 - `src/ui/account/AccountMenu.tsx` (in the toolbar): shows **Sign in** when signed out, or an initial or avatar with a menu (My projects, Change password, Sign out, Delete account) when signed in.
 - `src/ui/account/SignInDialog.tsx` has three views:
   - **Sign in:** Continue with Google, then email + password, with "Email me a sign-in link instead" and "Forgot password?"
   - **Create account:** email, password with a strength hint, confirm password; then "Check your email to confirm your account".
   - **Reset:** email → "Check your email".
-
-  A Turnstile widget supplies `captchaToken` to the email actions. Errors map to plain messages:
-  - `invalid_credentials` → "Wrong email or password"
-  - `email_not_confirmed` → "Confirm your email first", with a "Resend" button (`auth.resend`)
-  - `weak_password`
-  - `over_email_send_rate_limit` / `over_request_rate_limit` → "Too many attempts, try again in a few minutes"
-  - `user_already_exists` → "That email already has an account. Sign in instead"
-- `src/ui/account/NewPasswordDialog.tsx` opens when the status is `recovering`; also used by Change password.
-- Tests: unit-test `useAuthStore` with a mocked client, covering the error mapping and the recovery event. Check in the browser against the real project on `localhost:5173`:
-  - Google sign-in, reload (still signed in), sign out.
-  - Sign up with a password, then confirm via email.
-  - Magic link.
-  - Forgot password → new password → sign in with it.
+  - Maps Better Auth error codes to plain messages (`INVALID_EMAIL_OR_PASSWORD`, `EMAIL_NOT_VERIFIED` with Resend button, `WEAK_PASSWORD`, `TOO_MANY_REQUESTS`, `USER_ALREADY_EXISTS` / `USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL`).
+- `src/ui/account/NewPasswordDialog.tsx` opens when status is `recovering` (token reset) and is also used by Change password.
+- Tests: unit-test `worker/index.ts` (`tests/worker/auth.test.ts`) and `useAuthStore` (`tests/store/auth.test.ts`), then verify live against `wrangler dev` + `vite dev` on `localhost:5173`.
 
 ---
 
 ## Phase 3: Cloud save and My projects (task level)
 
-### Task 3.1: Repository (`src/cloud/projects.ts`)
+### Task 3.1: Worker routes and repository (`worker/projects.ts` + `src/cloud/projects.ts`)
 
+Worker routes (all authenticated via Better Auth session except `GET /api/shared/:shareId`; every query filters by `owner_id = user.id`):
+- `GET /api/projects` → `SELECT id, name, box_count, updated_at, share_id FROM projects WHERE owner_id = ? ORDER BY updated_at DESC`
+- `GET /api/projects/:id` → single project owned by `user.id`
+- `POST /api/projects` → `INSERT INTO projects (id, owner_id, name, doc) VALUES (?, ?, ?, ?)` (catches `projects_limit` 500 cap)
+- `PUT /api/projects/:id` → `UPDATE projects SET name = ?, doc = ?, revision = revision + 1, updated_at = ... WHERE id = ? AND owner_id = ? AND revision = ? RETURNING revision` (0 rows → `409 Conflict`)
+- `DELETE /api/projects/:id` → `DELETE FROM projects WHERE id = ? AND owner_id = ?`
+- `POST /api/projects/:id/share` → toggles `share_id` (`crypto.randomUUID()` or `null`) for `owner_id = user.id`
+- `GET /api/shared/:shareId` → public read returning `{ name, doc, updatedAt }` where `share_id = ?`
+
+Client repository (`src/cloud/projects.ts`):
 ```ts
 export type CloudSummary = { id: string; name: string; box_count: number; updated_at: string; share_id: string | null };
 export type SaveResult = { ok: true; revision: number } | { ok: false; reason: 'conflict' | 'offline' | 'error'; message?: string };
 
-listProjects(): Promise<CloudSummary[]>                       // select id,name,box_count,updated_at,share_id order by updated_at desc
+listProjects(): Promise<CloudSummary[]>
 loadProject(id): Promise<{ project: Project; revision: number; shareId: string | null } | null>   // doc → parseProject
-createProject(p: Project): Promise<{ id: string; revision: number }>                               // insert {name, doc}
-saveProject(id, p, revision): Promise<SaveResult>
-  // update({ name: p.name, doc: p }).eq('id', id).eq('revision', revision).select('revision').maybeSingle()
-  // no row back → 'conflict' (changed elsewhere, or deleted); fetch/network TypeError → 'offline'
+createProject(p: Project): Promise<{ id: string; revision: number }>
+saveProject(id, p, revision): Promise<SaveResult>                                                // 409 → 'conflict'; fetch TypeError → 'offline'
 deleteProject(id): Promise<void>
-setSharing(id, on: boolean): Promise<string | null>          // share_id = crypto.randomUUID() | null
-loadShared(shareId): Promise<{ project: Project; updatedAt: string } | null>                      // rpc('get_shared_project')
+setSharing(id, on: boolean): Promise<string | null>
+loadShared(shareId): Promise<{ project: Project; updatedAt: string } | null>
 ```
 
-Test with a mocked client: the conflict path, the offline path, and that `parseProject` runs on every doc that comes back.
+Test with a mocked `fetch` and in Worker tests: the conflict path, owner isolation, the offline path, and that `parseProject` runs on every doc that comes back.
 
 ### Task 3.2: Linking, routes and autosave
 
@@ -826,7 +758,7 @@ Read-only: the editor panels are disabled and a banner says "Shared by its owner
 
 ### Task 3.5: Account and privacy
 
-- **Delete account:** `supabase/functions/delete-account/index.ts` (Deno). It verifies the caller's JWT with `auth.getUser(token)`, then calls `auth.admin.deleteUser(user.id)` with the project's service or secret key from the function env (check the env var name in the Edge Functions docs when implementing). It handles CORS for `https://boxsmith.1pod.top` and localhost. Projects go with the user through `on delete cascade`. Deploy with `npx supabase functions deploy delete-account`.
+- **Delete account:** calls Better Auth's `deleteUser` endpoint (`POST /api/auth/delete-user`); projects and box versions cascade via `ON DELETE CASCADE` on `owner_id` / `project_id`.
 - **Download all my projects:** a zip (fflate) of `.boxsmith.json` files.
 - **README:** change "no account, no server, no upload" to say that accounts are optional, and what is stored: email or OAuth identity, project JSON, nothing else.
 
@@ -887,70 +819,26 @@ export function versionStore(): VersionStore;   // cloud store when the project 
   - The `boxsmith:project:previous` backup stores its `localId`, so restoring the previous project brings its history back.
   - At startup, local versions whose key is neither the current nor the backup project, and that are older than 30 days, are deleted.
   - Tests use the `fake-indexeddb` devDependency.
-- **Cloud** (`src/history/cloudStore.ts`): the `box_versions` table below; `projectKey` is the project uuid.
+- **Cloud** (`src/history/cloudStore.ts` + Worker `/api/projects/:id/boxes/:boxId/versions`): the `box_versions` table below; `projectKey` is the project uuid.
 - **Moving to the account:** "Save to account" (Phase 3, Task 3.2) also uploads the local project's versions (bulk insert, 100 per request), then deletes them locally.
 - **Removing** a box calls `removeBox`. "Copy as new box" creates a new box with a fresh id and an empty history.
 
-Migration `supabase/migrations/20261209000000_box_versions.sql`:
+Migration `migrations/0002_box_versions.sql` (D1 SQLite):
 
 ```sql
-create table public.box_versions (
-  id          uuid primary key default gen_random_uuid(),
-  project_id  uuid not null references public.projects (id) on delete cascade,
-  box_id      text not null check (box_id ~ '^[A-Za-z0-9_-]{1,40}$'),
-  kind        text not null check (kind in ('auto', 'named', 'restore')),
-  label       text check (char_length(label) <= 80),
-  params      jsonb not null check (jsonb_typeof(params) = 'object' and pg_column_size(params) < 32768),
-  created_at  timestamptz not null default now()
+CREATE TABLE IF NOT EXISTS "box_versions" (
+  "id" text PRIMARY KEY NOT NULL,
+  "project_id" text NOT NULL REFERENCES "projects" ("id") ON DELETE CASCADE,
+  "box_id" text NOT NULL,
+  "kind" text NOT NULL CHECK ("kind" IN ('auto', 'named', 'restore')),
+  "label" text CHECK (length("label") <= 80),
+  "params" text NOT NULL CHECK (json_valid("params") AND json_type("params") = 'object' AND length(CAST("params" AS BLOB)) < 32768),
+  "created_at" text NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
-create index box_versions_box_idx on public.box_versions (project_id, box_id, created_at desc);
-alter table public.box_versions enable row level security;
-
-create function public.owns_project(p_id uuid) returns boolean
-language sql stable security definer set search_path = '' as $$
-  select exists (select 1 from public.projects where id = p_id and owner_id = (select auth.uid()));
-$$;
-create policy "read own versions"   on public.box_versions for select to authenticated using (public.owns_project(project_id));
-create policy "add own versions"    on public.box_versions for insert to authenticated with check (public.owns_project(project_id));
-create policy "rename own versions" on public.box_versions for update to authenticated
-  using (public.owns_project(project_id)) with check (public.owns_project(project_id));
-create policy "delete own versions" on public.box_versions for delete to authenticated using (public.owns_project(project_id));
-
--- History is history: only the label can change.
-create function public.box_versions_label_only() returns trigger language plpgsql set search_path = '' as $$
-begin
-  if (new.project_id, new.box_id, new.kind, new.params, new.created_at)
-     is distinct from (old.project_id, old.box_id, old.kind, old.params, old.created_at) then
-    raise exception 'Only the name of a version can be changed';
-  end if;
-  return new;
-end $$;
-create trigger box_versions_label_only before update on public.box_versions
-  for each row execute function public.box_versions_label_only();
-
--- Server-side caps, in case a client never prunes: 200 automatic and 100 named versions per box.
-create function public.box_versions_cap() returns trigger language plpgsql set search_path = '' as $$
-begin
-  if (select count(*) from public.box_versions
-      where project_id = new.project_id and box_id = new.box_id and kind = 'named') > 100 then
-    raise exception 'A box can have at most 100 named versions';
-  end if;
-  delete from public.box_versions v
-  where v.project_id = new.project_id and v.box_id = new.box_id and v.kind <> 'named'
-    and v.id not in (select id from public.box_versions
-                     where project_id = new.project_id and box_id = new.box_id and kind <> 'named'
-                     order by created_at desc limit 200);
-  return null;
-end $$;
-create trigger box_versions_cap after insert on public.box_versions
-  for each row execute function public.box_versions_cap();
+CREATE INDEX IF NOT EXISTS "box_versions_box_idx" ON "box_versions" ("project_id", "box_id", "created_at" DESC);
 ```
 
-Shared viewers never see history: `get_shared_project` returns only the doc, and there is no anon policy. Add these to the RLS tests:
-- user B cannot read or add versions on A's project
-- changing `params` on an update is rejected
-- the 101st named version fails
-- deleting the project removes its versions
+Worker routes enforce ownership by joining/checking `projects.owner_id = user.id`, reject non-label updates, and enforce caps (100 named versions, keep newest 200 automatic versions per box). Shared viewers (`/api/shared/:shareId`) never see history.
 
 ### Task 3b.3: Wiring and UI
 
@@ -1135,11 +1023,11 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 ## Rollout and verification checklist
 
 - [ ] Phase 1 ships on its own; nobody needs an account. Old `#p=` links, old `.json` saves and old 3MFs all still open (covered by tests).
-- [ ] The cloud UI is hidden unless `VITE_SUPABASE_URL` and the publishable key are set, so forks and local builds behave as before.
-- [ ] The RLS tests pass and `get_advisors` (security) is clean before `.env.production` gets the Supabase vars.
-- [ ] The supabase-js chunk loads only for signed-in or signing-in visitors (check the network panel on a fresh profile).
-- [ ] The production auth redirect works on `boxsmith.1pod.top` (Workers Builds deploy) and on `localhost:5173`.
-- [ ] Remember the free-tier pause (§2 Q4).
+- [ ] The cloud UI is hidden unless `VITE_CLOUD_ENABLED=true` is set, so forks and local builds behave as before.
+- [ ] Worker auth & owner-isolation tests pass before enabling `VITE_CLOUD_ENABLED=true` in `.env.production`.
+- [ ] Signed-out visitors make zero `/api/auth/*` calls on page load (check the network panel on a fresh profile).
+- [ ] Production auth redirects work on `boxsmith.1pod.top` and on `localhost:5173`.
+- [ ] Set Wrangler secrets (`BETTER_AUTH_SECRET`, `RESEND_API_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY`) before deploying.
 
 ## Self-review
 
