@@ -266,14 +266,17 @@ export function switchProjectKey(key: string): void {
   showActiveBox();
 }
 
-/** Write a device copy for cloud project `id` without opening it (before navigating to it). */
-export function seedCloudCopy(id: string, project: Project, revision: number): void {
+/**
+ * Write a device copy for cloud project `id` without opening it (before navigating to it). `dirty`: `project` has
+ * changes that revision `revision` lacks.
+ */
+export function seedCloudCopy(id: string, project: Project, revision: number, dirty = false): void {
   const state: Persisted = {
     project,
     activeId: project.boxes[0].id,
     openedFromLink: false,
     cloud: { id, revision, savedAt: new Date().toISOString() },
-    dirty: false,
+    dirty,
   };
   storage.setItem(cloudProjectKey(id), { state, version: 0 });
 }

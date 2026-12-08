@@ -113,15 +113,31 @@ type AuthStore = {
   sendPasswordReset: (email: string, captchaToken?: string) => Promise<AuthResult>;
   resetPasswordWithToken: (newPassword: string) => Promise<AuthResult>;
   changePassword: (currentPassword: string, newPassword: string) => Promise<AuthResult>;
+  /** Signs out, after the before-sign-out hook (see setBeforeSignOut) agrees. */
   signOut: () => Promise<void>;
+  /** The server no longer knows this session (a 401): show the user as signed out, without the sign-out steps. */
+  sessionEnded: () => void;
 };
 
 let initPromise: Promise<void> | null = null;
 let capabilitiesPromise: Promise<void> | null = null;
 
+/** Where Google and email links bring the user back to; the current page unless set. */
+let returnPath: string | null = null;
+/** Sign-in links (Google, magic link, confirmation) return to `path` (e.g. `/p/<id>`) instead of the current page. */
+export function setAuthReturnPath(path: string | null): void {
+  returnPath = path;
+}
+
+/** Runs before every sign-out; resolving false cancels it (see cloud/sync: unsaved cloud changes, device copies). */
+let beforeSignOut: (() => Promise<boolean>) | null = null;
+export function setBeforeSignOut(fn: (() => Promise<boolean>) | null): void {
+  beforeSignOut = fn;
+}
+
 function callbackUrl(extraQuery = 'auth=1'): string {
   const qs = extraQuery ? `?${extraQuery}` : '';
-  return `${location.origin}${location.pathname}${qs}`;
+  return `${location.origin}${returnPath ?? location.pathname}${qs}`;
 }
 
 export const useAuthStore = create<AuthStore>()((set, get) => ({
@@ -231,7 +247,13 @@ export const useAuthStore = create<AuthStore>()((set, get) => ({
   },
 
   signOut: async () => {
+    if (beforeSignOut && !(await beforeSignOut())) return;
     await apiSignOut();
+    setAuthHint(false);
+    set({ user: null, status: 'signed-out', resetToken: null });
+  },
+
+  sessionEnded: () => {
     setAuthHint(false);
     set({ user: null, status: 'signed-out', resetToken: null });
   },
@@ -240,6 +262,8 @@ export const useAuthStore = create<AuthStore>()((set, get) => ({
 export function resetAuthStoreForTests(): void {
   initPromise = null;
   capabilitiesPromise = null;
+  returnPath = null;
+  beforeSignOut = null;
   useAuthStore.setState({
     user: null,
     status: shouldInitAtStartup() ? 'unknown' : 'signed-out',

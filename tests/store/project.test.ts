@@ -23,6 +23,7 @@ stubStorage(); // for the store imports in beforeAll
 beforeEach(stubStorage);
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   vi.useRealTimers();
   failing.clear();
@@ -237,7 +238,11 @@ async function reload() {
 }
 
 describe('project store on page load', () => {
-  beforeEach(() => mem.clear());
+  beforeEach(() => {
+    mem.clear();
+    // Whatever .env.local says: these are about the local project alone.
+    vi.stubEnv('VITE_CLOUD_ENABLED', 'false');
+  });
 
   it('turns the old single-box autosave into a one-box project', async () => {
     mem.set(LEGACY_AUTOSAVE_KEY, JSON.stringify({ state: { params: { ...DEFAULT_PARAMS, width: 99 } }, version: 0 }));
@@ -416,7 +421,6 @@ describe('cloud project copies', () => {
     vi.stubEnv('VITE_CLOUD_ENABLED', 'true');
     autosave({ project: local, activeId: 'l1' });
   });
-  afterEach(() => vi.unstubAllEnvs());
 
   it('keeps one copy per project and never writes a project under another key', async () => {
     const s = await load('/');

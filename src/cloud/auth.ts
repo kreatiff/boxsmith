@@ -1,3 +1,4 @@
+import { currentRoute } from '../router';
 import { apiFetch, CLOUD_ENABLED } from './http';
 
 export { CLOUD_ENABLED };
@@ -42,9 +43,13 @@ export function setAuthHint(signedIn: boolean): void {
   }
 }
 
-/** Avoid hitting `/api/auth/get-session` on startup for signed-out visitors unless a session or callback hint exists. */
+/**
+ * Avoid hitting `/api/auth/get-session` on startup for signed-out visitors unless a session or callback hint exists,
+ * or the page is one only a signed-in user can see (`/p/<id>`).
+ */
 export function shouldInitAtStartup(): boolean {
   if (!CLOUD_ENABLED || typeof location === 'undefined') return false;
+  if (currentRoute().kind === 'cloud') return true;
   const params = new URLSearchParams(location.search);
   if (params.has('token') || params.has('reset') || params.has('auth')) return true;
   try {
