@@ -1,0 +1,10 @@
+{
+  // Static site on Cloudflare Workers Assets (free tier). Deploy with: npm run deploy
+  "name": "boxsmith",
+  "compatibility_date": "2026-12-01",
+  "routes": [{ "pattern": "boxsmith.1pod.top", "custom_domain": true }],
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}
