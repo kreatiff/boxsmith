@@ -3,3 +3,6 @@ dist
 *.tsbuildinfo
 .vite
 *.local
+.dev.vars
+.dev.vars.*
+.wrangler

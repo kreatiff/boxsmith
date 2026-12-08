@@ -1,10 +1,26 @@
 {
-  // Static site on Cloudflare Workers Assets (free tier). Deploy with: npm run deploy
+  // Full-stack site on Cloudflare Workers + Static Assets + D1 (free tier). Deploy with: npm run deploy
   "name": "boxsmith",
-  "compatibility_date": "2026-12-01",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-09",
+  "compatibility_flags": ["nodejs_compat"],
   "routes": [{ "pattern": "boxsmith.1pod.top", "custom_domain": true }],
   "assets": {
     "directory": "./dist",
-    "not_found_handling": "single-page-application"
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "boxsmith",
+      "database_id": "26cf7c2a-84ae-42a5-8b5e-ea33b4cc42fc",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "traces": { "enabled": true }
   }
 }
