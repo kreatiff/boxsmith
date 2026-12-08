@@ -728,7 +728,7 @@ Additions decided while catching up (2026-12-09):
 - **Tests use real SQL.** `tests/worker/d1.ts` is a small D1 shim over `node:sqlite` (Node 24 ships SQLite 3.51). It applies `migrations/*.sql` in order with `PRAGMA foreign_keys = ON`, which D1 also enforces. Then test owner isolation, conflicts, the 500 cap, cascades on user delete, and the anonymous shared read against it.
 
 Worker routes (all authenticated via Better Auth session except `GET /api/shared/:shareId`; every query filters by `owner_id = user.id`):
-- `GET /api/projects` → `SELECT id, name, box_count, updated_at, share_id FROM projects WHERE owner_id = ? ORDER BY updated_at DESC`
+- `GET /api/projects` → `SELECT id, name, box_count AS boxCount, updated_at AS updatedAt, share_id AS shareId FROM projects WHERE owner_id = ? ORDER BY updated_at DESC` (camelCase in JSON, like every other response)
 - `GET /api/projects/:id` → single project owned by `user.id`
 - `POST /api/projects` → `INSERT INTO projects (id, owner_id, name, doc) VALUES (?, ?, ?, ?)` (catches `projects_limit` 500 cap)
 - `PUT /api/projects/:id` → `UPDATE projects SET name = ?, doc = ?, revision = revision + 1, updated_at = ... WHERE id = ? AND owner_id = ? AND revision = ? RETURNING revision` (0 rows → `409 Conflict`)
@@ -738,8 +738,10 @@ Worker routes (all authenticated via Better Auth session except `GET /api/shared
 
 Client repository (`src/cloud/projects.ts`):
 ```ts
-export type CloudSummary = { id: string; name: string; box_count: number; updated_at: string; share_id: string | null };
-export type SaveResult = { ok: true; revision: number } | { ok: false; reason: 'conflict' | 'offline' | 'error'; message?: string };
+export type CloudSummary = { id: string; name: string; boxCount: number; updatedAt: string; shareId: string | null };
+export type SaveResult =
+  | { ok: true; revision: number }
+  | { ok: false; reason: 'conflict' | 'offline' | 'error'; message?: string; code?: string; status?: number; revision?: number }; // revision: the server's, on 409
 
 listProjects(): Promise<CloudSummary[]>
 loadProject(id): Promise<{ project: Project; revision: number; shareId: string | null } | null>   // doc → parseProject
@@ -1065,9 +1067,12 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
 - Apply `migrations/0002_rate_limit.sql` to the remote D1 before deploying Task 3.0 (`npx wrangler d1 migrations apply boxsmith --remote`); it is applied locally. Without the `rateLimit` table every `/api/auth/*` request fails.
 - Set these Wrangler secrets before deploying to `boxsmith.1pod.top`:
   - `BETTER_AUTH_SECRET` (required)
-  - `RESEND_API_KEY` and optional `EMAIL_FROM` (for verification, magic links, and password resets; needs SPF/DKIM on `1pod.top`). Without it, email fails closed outside local dev: magic-link and verification requests return `503 EMAIL_NOT_CONFIGURED`, reset requests silently send nothing, and no link is logged.
+  - `RESEND_API_KEY` and optional `EMAIL_FROM` (for verification, magic links, and password resets; needs SPF/DKIM on `1pod.top`). Without it, email fails closed outside local dev: the magic-link, send-verification-email and password-reset routes return `503 EMAIL_NOT_CONFIGURED` up front, `/api/auth/capabilities` reports `email: false` so the sign-in dialog hides those links, and no link is logged.
   - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (optional; callback `https://boxsmith.1pod.top/api/auth/callback/google`)
   - `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` (optional bot protection)
+- **Deploy gate (I3).** Workers Builds deploys on every push to `master`, so `migrations/0002_rate_limit.sql` must be applied to the remote D1 before this branch reaches `master`, or the deploy command becomes `npx wrangler d1 migrations apply boxsmith --remote && npx wrangler deploy`. The user decides which.
+- **Before launch (M12).** Add a per-user rate limit on project writes (a Workers Rate Limiting binding or a WAF rule).
+- **Rate limits are per IP (M2).** Better Auth keys its limits on `cf-connecting-ip`, so 5 sign-ins per minute can be tight for people behind a shared NAT (an office, a school, carrier-grade NAT). Session checks (`/get-session`) are not counted.
 - Local dev runs both servers together (`npm run dev:api` and `npm run dev`) using gitignored `.dev.vars` (`REQUIRE_EMAIL_VERIFICATION=false` for local testing without an inbox). `dev:api` passes `--infer-origin-from-routes=false`: otherwise `wrangler dev` rewrites `request.url` to the custom-domain route (`http://boxsmith.1pod.top`), the Worker no longer looks local, and the localhost origins are not trusted.
 
 ## Rollout and verification checklist

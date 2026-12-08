@@ -1,11 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AuthUser } from '../../src/cloud/auth';
+import type { AuthCapabilities, AuthUser } from '../../src/cloud/auth';
 
 const mockApi = vi.hoisted(() => ({
   getSession: vi.fn(async () => ({ ok: true as const, data: null as { session: unknown; user: AuthUser } | null })),
   getCapabilities: vi.fn(async () => ({
     ok: true as const,
-    data: { enabled: true, google: false, turnstileSiteKey: 'ts-live' },
+    data: { enabled: true, google: false, turnstileSiteKey: 'ts-live', email: true } as AuthCapabilities,
   })),
   signInWithEmail: vi.fn(async () => ({ ok: true as const, data: { user: { id: 'u1', email: 'maker@example.test' } } })),
   signUpWithEmail: vi.fn(async () => ({ ok: true as const, data: { user: { id: 'u1', email: 'maker@example.test' } } })),
@@ -121,6 +121,41 @@ describe('auth API error responses', () => {
       await messageFor(jsonResponse(503, { code: 'EMAIL_NOT_CONFIGURED', message: 'Email delivery is not configured' })),
     ).toContain('cannot send email');
   });
+
+  it('keeps the auth client result shapes on the shared fetch wrapper', async () => {
+    vi.resetModules();
+    vi.doUnmock('../../src/cloud/auth');
+    vi.stubEnv('VITE_CLOUD_ENABLED', 'true');
+    const fetchMock = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetchMock);
+    const auth = await import('../../src/cloud/auth');
+
+    const caps = { enabled: true, google: false, turnstileSiteKey: null, email: false };
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(caps), { status: 200 }));
+    expect(await auth.getCapabilities()).toEqual({ ok: true, data: caps });
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/auth/capabilities');
+    expect(fetchMock.mock.calls[0][1]?.credentials).toBe('same-origin');
+
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 200 }));
+    expect(await auth.signInWithMagicLink('maker@example.test', 'https://boxsmith.1pod.top/', 'cap-1')).toEqual({ ok: true, data: {} });
+    const headers = new Headers(fetchMock.mock.calls[1][1]?.headers);
+    expect(headers.get('x-captcha-response')).toBe('cap-1');
+    expect(headers.get('Content-Type')).toBe('application/json');
+
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    expect(await auth.getSession()).toEqual({ ok: false, status: 0, code: 'NETWORK_ERROR', message: 'Failed to fetch' });
+
+    vi.resetModules();
+    vi.stubEnv('VITE_CLOUD_ENABLED', '');
+    const disabled = await import('../../src/cloud/auth');
+    expect(await disabled.getSession()).toEqual({
+      ok: false,
+      status: 503,
+      code: 'CLOUD_DISABLED',
+      message: 'Cloud saving is not configured',
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('shouldInitAtStartup', () => {
@@ -151,6 +186,25 @@ describe('shouldInitAtStartup', () => {
       },
     });
     expect(shouldInitAtStartup()).toBe(false);
+  });
+});
+
+describe('email capability', () => {
+  it('turns email features off when the server says it cannot send email', async () => {
+    expect(useAuthStore.getState().emailEnabled).toBe(true);
+    mockApi.getCapabilities.mockResolvedValueOnce({
+      ok: true,
+      data: { enabled: true, google: false, turnstileSiteKey: null, email: false },
+    });
+    await useAuthStore.getState().loadCapabilities();
+    expect(useAuthStore.getState().emailEnabled).toBe(false);
+
+    resetAuthStoreForTests();
+    expect(useAuthStore.getState().emailEnabled).toBe(true);
+    // A server from before the flag existed always tried to send.
+    mockApi.getCapabilities.mockResolvedValueOnce({ ok: true, data: { enabled: true, google: false, turnstileSiteKey: null } } as never);
+    await useAuthStore.getState().loadCapabilities();
+    expect(useAuthStore.getState().emailEnabled).toBe(true);
   });
 });
 

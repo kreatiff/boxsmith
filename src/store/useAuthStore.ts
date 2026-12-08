@@ -100,6 +100,8 @@ type AuthStore = {
   status: AuthStatus;
   resetToken: string | null;
   googleEnabled: boolean;
+  /** False when the server cannot send email: the sign-in dialog hides magic links and password resets. */
+  emailEnabled: boolean;
   turnstileSiteKey: string | null;
   init: () => Promise<void>;
   loadCapabilities: () => Promise<void>;
@@ -127,6 +129,7 @@ export const useAuthStore = create<AuthStore>()((set, get) => ({
   status: shouldInitAtStartup() ? 'unknown' : 'signed-out',
   resetToken: null,
   googleEnabled: true,
+  emailEnabled: true,
   turnstileSiteKey: TURNSTILE_SITE_KEY,
 
   init: () => {
@@ -159,6 +162,8 @@ export const useAuthStore = create<AuthStore>()((set, get) => ({
       if (res.ok) {
         set({
           googleEnabled: res.data.google,
+          // Servers from before the flag existed always tried to send.
+          emailEnabled: res.data.email !== false,
           turnstileSiteKey: res.data.turnstileSiteKey || TURNSTILE_SITE_KEY,
         });
       }
@@ -240,6 +245,7 @@ export function resetAuthStoreForTests(): void {
     status: shouldInitAtStartup() ? 'unknown' : 'signed-out',
     resetToken: null,
     googleEnabled: true,
+    emailEnabled: true,
     turnstileSiteKey: TURNSTILE_SITE_KEY,
   });
 }

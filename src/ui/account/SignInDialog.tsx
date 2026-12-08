@@ -9,6 +9,7 @@ const hasStrongPassword = (p: string) => p.length >= 10 && /[A-Za-z]/.test(p) &&
 export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const status = useAuthStore((s) => s.status);
   const googleEnabled = useAuthStore((s) => s.googleEnabled);
+  const emailEnabled = useAuthStore((s) => s.emailEnabled);
   const turnstileSiteKey = useAuthStore((s) => s.turnstileSiteKey);
   const loadCapabilities = useAuthStore((s) => s.loadCapabilities);
   const signInWithGoogle = useAuthStore((s) => s.signInWithGoogle);
@@ -268,7 +269,7 @@ export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => 
               {error && (
                 <div className="auth-error" role="alert">
                   <span>{error}</span>
-                  {needsConfirmation && (
+                  {needsConfirmation && emailEnabled && (
                     <button type="button" className="auth-link" disabled={busy || captchaBlocked} onClick={handleResend}>
                       Resend confirmation email
                     </button>
@@ -290,12 +291,17 @@ export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => 
             <div className="auth-links">
               {view === 'signin' && (
                 <>
-                  <button type="button" className="auth-link" onClick={() => switchView('signin', !magicLink)}>
-                    {magicLink ? 'Use password instead' : 'Email me a sign-in link instead'}
-                  </button>
-                  <button type="button" className="auth-link" onClick={() => switchView('reset')}>
-                    Forgot password?
-                  </button>
+                  {/* Without email, only the way back to the password form stays. */}
+                  {(emailEnabled || magicLink) && (
+                    <button type="button" className="auth-link" onClick={() => switchView('signin', !magicLink)}>
+                      {magicLink ? 'Use password instead' : 'Email me a sign-in link instead'}
+                    </button>
+                  )}
+                  {emailEnabled && (
+                    <button type="button" className="auth-link" onClick={() => switchView('reset')}>
+                      Forgot password?
+                    </button>
+                  )}
                   <button type="button" className="auth-link" onClick={() => switchView('signup')}>
                     Create account
                   </button>

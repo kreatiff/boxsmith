@@ -1,4 +1,6 @@
-export const CLOUD_ENABLED = import.meta.env.VITE_CLOUD_ENABLED === 'true';
+import { apiFetch, CLOUD_ENABLED } from './http';
+
+export { CLOUD_ENABLED };
 export const TURNSTILE_SITE_KEY = (import.meta.env.VITE_TURNSTILE_SITE_KEY as string | undefined)?.trim() || null;
 
 export const AUTH_HINT_KEY = 'boxsmith:auth:hint';
@@ -15,59 +17,20 @@ export type AuthCapabilities = {
   enabled: boolean;
   google: boolean;
   turnstileSiteKey: string | null;
+  /** False when the server cannot send email (no Resend key outside local dev): hide magic links and password resets. */
+  email: boolean;
 };
 
 export type ApiResponse<T> =
   | { ok: true; data: T }
   | { ok: false; code?: string; message?: string; status: number };
 
-/** Codes for error responses that carry none (e.g. a 429 or a bare 500 from Cloudflare or Better Auth). */
-export function fallbackErrorCode(status: number): string | undefined {
-  if (status === 429) return 'TOO_MANY_REQUESTS';
-  if (status >= 500) return 'SERVER_ERROR';
-  return undefined;
-}
-
 async function api<T>(path: string, init: RequestInit = {}, captchaToken?: string): Promise<ApiResponse<T>> {
-  if (!CLOUD_ENABLED) {
-    return { ok: false, status: 503, code: 'CLOUD_DISABLED', message: 'Cloud saving is not configured' };
-  }
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
   if (captchaToken) headers.set('x-captcha-response', captchaToken);
-
-  try {
-    const res = await fetch(`/api/auth${path}`, {
-      ...init,
-      credentials: 'same-origin',
-      headers,
-    });
-    const text = await res.text();
-    let parsed: Record<string, unknown> | null = null;
-    if (text) {
-      try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
-      } catch {
-        parsed = null;
-      }
-    }
-    if (!res.ok) {
-      return {
-        ok: false,
-        status: res.status,
-        code: typeof parsed?.code === 'string' ? parsed.code : fallbackErrorCode(res.status),
-        message: typeof parsed?.message === 'string' ? parsed.message : res.statusText || 'Request failed',
-      };
-    }
-    return { ok: true, data: (parsed as T) ?? ({} as T) };
-  } catch (e) {
-    return {
-      ok: false,
-      status: 0,
-      code: 'NETWORK_ERROR',
-      message: e instanceof Error ? e.message : 'Network error',
-    };
-  }
+  const r = await apiFetch(`/api/auth${path}`, { ...init, headers });
+  if (r.ok) return { ok: true, data: r.data as T };
+  return { ok: false, status: r.status, code: r.code, message: r.message };
 }
 
 export function setAuthHint(signedIn: boolean): void {

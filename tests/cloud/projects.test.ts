@@ -46,31 +46,63 @@ describe('saveProject', () => {
     expect(body).toEqual({ doc: project, revision: 3 });
   });
 
-  it('reports a 409 as a conflict', async () => {
+  it('reports a 409 as a conflict, with the revision now on the server', async () => {
     fetchMock.mockResolvedValueOnce(json(409, { code: 'CONFLICT', message: 'This project was changed somewhere else', revision: 5 }));
     expect(await repo.saveProject('p-1', project, 3)).toEqual({
       ok: false,
       reason: 'conflict',
       message: 'This project was changed somewhere else',
+      code: 'CONFLICT',
+      status: 409,
+      revision: 5,
     });
+    fetchMock.mockResolvedValueOnce(json(409, { code: 'CONFLICT', message: 'Changed', revision: 'x' }));
+    expect(await repo.saveProject('p-1', project, 3)).not.toHaveProperty('revision');
   });
 
   it('reports a fetch TypeError as offline', async () => {
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-    expect(await repo.saveProject('p-1', project, 3)).toEqual({ ok: false, reason: 'offline', message: 'Failed to fetch' });
+    expect(await repo.saveProject('p-1', project, 3)).toEqual({
+      ok: false,
+      reason: 'offline',
+      message: 'Failed to fetch',
+      code: 'NETWORK_ERROR',
+      status: 0,
+    });
   });
 
-  it('reports other failures as errors', async () => {
+  it('reports other failures as errors, with the code and status', async () => {
     fetchMock.mockResolvedValueOnce(json(401, { code: 'UNAUTHORIZED', message: 'Sign in to use cloud projects' }));
     expect(await repo.saveProject('p-1', project, 3)).toEqual({
       ok: false,
       reason: 'error',
       message: 'Sign in to use cloud projects',
+      code: 'UNAUTHORIZED',
+      status: 401,
     });
     fetchMock.mockResolvedValueOnce(new Response('', { status: 502, statusText: 'Bad Gateway' }));
-    expect(await repo.saveProject('p-1', project, 3)).toMatchObject({ ok: false, reason: 'error' });
+    expect(await repo.saveProject('p-1', project, 3)).toEqual({
+      ok: false,
+      reason: 'error',
+      message: 'Bad Gateway',
+      code: 'SERVER_ERROR',
+      status: 502,
+    });
     fetchMock.mockRejectedValueOnce(new DOMException('The operation was aborted', 'AbortError'));
-    expect(await repo.saveProject('p-1', project, 3)).toMatchObject({ ok: false, reason: 'error' });
+    expect(await repo.saveProject('p-1', project, 3)).toMatchObject({ ok: false, reason: 'error', code: 'NETWORK_ERROR', status: 0 });
+  });
+
+  it('reports a success response without a revision as an error', async () => {
+    for (const res of [json(200, {}), json(200, { revision: '4' }), new Response('<!doctype html><title>Boxsmith</title>', { status: 200 })]) {
+      fetchMock.mockResolvedValueOnce(res);
+      expect(await repo.saveProject('p-1', project, 3)).toEqual({
+        ok: false,
+        reason: 'error',
+        code: 'BAD_RESPONSE',
+        status: 200,
+        message: expect.any(String),
+      });
+    }
   });
 });
 
@@ -97,13 +129,25 @@ describe('loadProject', () => {
     await expect(repo.loadProject('p-1')).rejects.toMatchObject({ code: 'NEWER_FORMAT' });
   });
 
-  it('throws a CloudError for other failures', async () => {
+  it('throws a CloudError for other failures, offline only for a network failure', async () => {
     fetchMock.mockResolvedValueOnce(json(401, { code: 'UNAUTHORIZED', message: 'Sign in' }));
-    await expect(repo.loadProject('p-1')).rejects.toMatchObject({ status: 401, code: 'UNAUTHORIZED', message: 'Sign in' });
+    await expect(repo.loadProject('p-1')).rejects.toMatchObject({ status: 401, code: 'UNAUTHORIZED', message: 'Sign in', offline: false });
+
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
     const err = await repo.loadProject('p-1').catch((e: unknown) => e);
     expect(err).toBeInstanceOf(repo.CloudError);
-    expect((err as InstanceType<Repo['CloudError']>).offline).toBe(true);
+    expect(err).toMatchObject({ status: 0, code: 'NETWORK_ERROR', offline: true });
+
+    // No response either, but not a network failure: the same rule saveProject uses.
+    fetchMock.mockRejectedValueOnce(new DOMException('The operation was aborted', 'AbortError'));
+    await expect(repo.loadProject('p-1')).rejects.toMatchObject({ status: 0, code: 'NETWORK_ERROR', offline: false });
+  });
+
+  it('throws BAD_RESPONSE when the revision or share id is missing or the wrong type', async () => {
+    for (const body of [{ doc: project, shareId: null }, { doc: project, revision: '2', shareId: null }, { doc: project, revision: 2 }]) {
+      fetchMock.mockResolvedValueOnce(json(200, body));
+      await expect(repo.loadProject('p-1')).rejects.toMatchObject({ name: 'CloudError', code: 'BAD_RESPONSE', status: 200 });
+    }
   });
 });
 
@@ -118,18 +162,36 @@ describe('loadShared', () => {
 
     fetchMock.mockResolvedValueOnce(json(200, { name: 'x', doc: { boxes: [] }, updatedAt: 't' }));
     await expect(repo.loadShared('s-1')).rejects.toMatchObject({ code: 'INVALID_PROJECT' });
+
+    fetchMock.mockResolvedValueOnce(json(200, { name: 'Workshop', doc: project }));
+    await expect(repo.loadShared('s-1')).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
   });
 });
 
 describe('list, create, delete and share', () => {
   it('lists summaries', async () => {
-    const summary = { id: 'p-1', name: 'Workshop', box_count: 1, updated_at: 't', share_id: null };
-    fetchMock.mockResolvedValueOnce(json(200, { projects: [summary] }));
-    expect(await repo.listProjects()).toEqual([summary]);
+    const summary = { id: 'p-1', name: 'Workshop', boxCount: 1, updatedAt: 't', shareId: null };
+    fetchMock.mockResolvedValueOnce(json(200, { projects: [{ ...summary, extra: 'dropped' }, { ...summary, id: 'p-2', shareId: 's-2' }] }));
+    expect(await repo.listProjects()).toEqual([summary, { ...summary, id: 'p-2', shareId: 's-2' }]);
     expect(lastCall().init.method ?? 'GET').toBe('GET');
 
     fetchMock.mockResolvedValueOnce(json(401, { code: 'UNAUTHORIZED', message: 'Sign in' }));
     await expect(repo.listProjects()).rejects.toMatchObject({ status: 401, code: 'UNAUTHORIZED' });
+  });
+
+  it('throws BAD_RESPONSE for a list without the expected fields', async () => {
+    const bad = [
+      json(200, {}),
+      json(200, { projects: 'none' }),
+      // The snake_case rows of an older Worker.
+      json(200, { projects: [{ id: 'p-1', name: 'Workshop', box_count: 1, updated_at: 't', share_id: null }] }),
+      json(200, { projects: [{ id: 'p-1', name: 'Workshop', boxCount: '1', updatedAt: 't', shareId: null }] }),
+      new Response('<!doctype html><title>Boxsmith</title>', { status: 200 }),
+    ];
+    for (const res of bad) {
+      fetchMock.mockResolvedValueOnce(res);
+      await expect(repo.listProjects()).rejects.toMatchObject({ name: 'CloudError', code: 'BAD_RESPONSE', status: 200, offline: false });
+    }
   });
 
   it('creates with the doc only and surfaces the project limit', async () => {
@@ -139,6 +201,13 @@ describe('list, create, delete and share', () => {
 
     fetchMock.mockResolvedValueOnce(json(409, { code: 'PROJECT_LIMIT', message: 'You have reached the limit of 500 projects' }));
     await expect(repo.createProject(project)).rejects.toMatchObject({ status: 409, code: 'PROJECT_LIMIT' });
+  });
+
+  it('throws BAD_RESPONSE when a created project has no string id or numeric revision', async () => {
+    for (const body of [{}, { id: 9, revision: 1 }, { id: '', revision: 1 }, { id: 'p-9' }, { id: 'p-9', revision: '1' }]) {
+      fetchMock.mockResolvedValueOnce(json(201, body));
+      await expect(repo.createProject(project)).rejects.toMatchObject({ code: 'BAD_RESPONSE', status: 201 });
+    }
   });
 
   it('deletes, treating an already-missing project as deleted', async () => {
@@ -160,6 +229,14 @@ describe('list, create, delete and share', () => {
 
     fetchMock.mockResolvedValueOnce(json(200, { shareId: null }));
     expect(await repo.setSharing('p-1', false)).toBeNull();
+
+    // The answer must match the request: a link when turning on, none when turning off.
+    fetchMock.mockResolvedValueOnce(json(200, { shareId: null }));
+    await expect(repo.setSharing('p-1', true)).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+    fetchMock.mockResolvedValueOnce(json(200, { shareId: 's-1' }));
+    await expect(repo.setSharing('p-1', false)).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
+    fetchMock.mockResolvedValueOnce(json(200, {}));
+    await expect(repo.setSharing('p-1', false)).rejects.toMatchObject({ code: 'BAD_RESPONSE' });
   });
 });
 
