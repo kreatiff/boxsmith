@@ -1,10 +1,17 @@
-import { zipSync, strToU8 } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { parseParams, type BoxParams } from '../model/schema';
 
-const CONTENT_TYPES = `<?xml version="1.0" encoding="UTF-8"?>
+/**
+ * Where a Boxsmith 3MF keeps the design settings, so Open can rebuild the box. Slicers ignore parts they do not
+ * know; it stays out of Metadata/, where Bambu Studio and its forks look for their own project settings.
+ */
+export const DESIGN_PATH = 'Boxsmith/design.json';
+
+const contentTypes = (withDesign: boolean) => `<?xml version="1.0" encoding="UTF-8"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
 <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
 <Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>
-</Types>`;
+${withDesign ? '<Default Extension="json" ContentType="application/json"/>\n' : ''}</Types>`;
 
 const RELS = `<?xml version="1.0" encoding="UTF-8"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
@@ -15,6 +22,8 @@ export type ThreeMfOptions = {
   title?: string;
   /** Where to put the object's bottom-centre on the build plate (mm). Defaults to the origin. */
   place?: { x: number; y: number };
+  /** Design settings to store in the package so the file can be opened again in Boxsmith. */
+  design?: BoxParams;
 };
 
 export type ThreeMfObject = { name: string; positions: Float32Array; indices: Uint32Array };
@@ -55,14 +64,37 @@ export function encodeThreeMfObjects(objects: ThreeMfObject[], opts: ThreeMfOpti
   objects.forEach((_, k) => out.push(`<item objectid="${k + 1}" transform="1 0 0 0 1 0 0 0 1 ${num(p.x)} ${num(p.y)} 0"/>\n`));
   out.push('</build>\n</model>\n');
 
-  return zipSync(
-    {
-      '[Content_Types].xml': strToU8(CONTENT_TYPES),
-      '_rels/.rels': strToU8(RELS),
-      '3D/3dmodel.model': strToU8(out.join('')),
-    },
-    { level: 6 },
-  );
+  const files: Record<string, Uint8Array> = {
+    '[Content_Types].xml': strToU8(contentTypes(!!opts.design)),
+    '_rels/.rels': strToU8(RELS),
+    '3D/3dmodel.model': strToU8(out.join('')),
+  };
+  if (opts.design) files[DESIGN_PATH] = strToU8(JSON.stringify({ app: 'boxsmith', format: 1, params: opts.design }, null, 2));
+  return zipSync(files, { level: 6 });
+}
+
+export type DesignRead =
+  | { ok: true; params: BoxParams }
+  /** `not-3mf`: not a zip at all; `no-design`: a 3MF without Boxsmith settings (another app, or re-saved by a slicer). */
+  | { ok: false; reason: 'not-3mf' | 'no-design' };
+
+/** Read the design settings back out of a 3MF written by `encodeThreeMfObjects` with `design`. */
+export function readThreeMfDesign(data: Uint8Array): DesignRead {
+  let files: Record<string, Uint8Array>;
+  try {
+    files = unzipSync(data, { filter: (f) => f.name.toLowerCase() === DESIGN_PATH.toLowerCase() });
+  } catch {
+    return { ok: false, reason: 'not-3mf' };
+  }
+  const raw = Object.values(files)[0];
+  if (!raw) return { ok: false, reason: 'no-design' };
+  try {
+    const doc = JSON.parse(strFromU8(raw)) as { app?: unknown; params?: unknown };
+    if (doc?.app !== 'boxsmith' || typeof doc.params !== 'object' || doc.params === null) return { ok: false, reason: 'no-design' };
+    return { ok: true, params: parseParams(doc.params) };
+  } catch {
+    return { ok: false, reason: 'no-design' };
+  }
 }
 
 /** Encode a single indexed triangle mesh as a 3MF package (millimetres). */

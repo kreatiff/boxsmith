@@ -4,7 +4,7 @@ import { DEFAULT_PARAMS, parseParams } from '../model/schema';
 import { DESIGN_PRESETS } from '../model/presets';
 import { shareUrl } from '../model/urlState';
 import { encodeStl } from '../export/stl';
-import { centreOnBed, encodeThreeMfObjects } from '../export/threemf';
+import { centreOnBed, encodeThreeMfObjects, readThreeMfDesign } from '../export/threemf';
 import { geometryWorker } from '../worker/client';
 import { useViewStore } from '../store/useViewStore';
 import { THEMES } from './themes';
@@ -49,7 +49,7 @@ export function Toolbar() {
     const objects = [{ name: title, positions: r.positions, indices: r.indices }];
     if (r.lid) objects.push({ name: `${title} lid`, positions: r.lid.positions, indices: r.lid.indices });
     const place = centreOnBed(objects, { x: params.printer.bedX, y: params.printer.bedY });
-    return encodeThreeMfObjects(objects, { title, place });
+    return encodeThreeMfObjects(objects, { title, place, design: params });
   };
   const export3mf = () => withFresh((r) => downloadBlob(build3mf(r) as BlobPart, exportFilename(params, '3mf'), 'model/3mf'));
   const openInSlicer = async (slicer: Slicer) => {
@@ -77,10 +77,28 @@ export function Toolbar() {
       say('Share link is in the address bar');
     }
   };
-  const openJson = async (f: File | undefined) => {
+  /** Open a saved design (.json) or a 3MF exported from Boxsmith, which carries its design settings. */
+  const openFile = async (f: File | undefined) => {
     if (!f) return;
+    const name = f.name.toLowerCase();
+    if (name.endsWith('.stl')) {
+      say('STL files only hold the shape — open the saved .json or a 3MF exported from Boxsmith');
+      return;
+    }
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    // A zip (3MF) starts with "PK"; anything else is treated as JSON.
+    if (name.endsWith('.3mf') || (bytes[0] === 0x50 && bytes[1] === 0x4b)) {
+      const read = readThreeMfDesign(bytes);
+      if (read.ok) {
+        load(read.params);
+        say(`Loaded ${f.name}`);
+      } else {
+        say(read.reason === 'no-design' ? 'This 3MF has no Boxsmith settings — only 3MFs exported from Boxsmith can be reopened' : 'That file is not a 3MF');
+      }
+      return;
+    }
     try {
-      const raw = JSON.parse(await f.text());
+      const raw = JSON.parse(new TextDecoder().decode(bytes));
       if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) throw new Error('not a design');
       load(parseParams(raw));
       say(`Loaded ${f.name}`);
@@ -119,9 +137,9 @@ export function Toolbar() {
         </select>
         <button className="ghost" onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
         <button className="ghost" onClick={redo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
-        <button className="ghost" onClick={() => fileRef.current?.click()}>Open</button>
+        <button className="ghost" onClick={() => fileRef.current?.click()} title="Open a saved design (.json) or a 3MF exported from Boxsmith">Open</button>
         <button className="ghost" onClick={saveJson}>Save</button>
-        <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={(e) => { void openJson(e.target.files?.[0]); e.target.value = ''; }} />
+        <input ref={fileRef} type="file" accept=".json,.3mf,application/json,model/3mf" hidden onChange={(e) => { void openFile(e.target.files?.[0]); e.target.value = ''; }} />
         <button className="ghost" onClick={share}>Share</button>
         <button className="ghost" onClick={() => load({ ...DEFAULT_PARAMS, printer: params.printer })}>Reset</button>
         <button className="ghost" onClick={exportStl} disabled={!result || busy}>{result?.lid ? 'Box STL' : 'STL'}</button>
