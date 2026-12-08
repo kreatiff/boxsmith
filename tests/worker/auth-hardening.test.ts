@@ -2,6 +2,7 @@ import { getMigrations } from 'better-auth/db/migration';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAuth } from '../../worker/auth';
 import { EmailNotConfiguredError, sendAuthEmail } from '../../worker/email';
+import { withRateLimitCode } from '../../worker/http';
 import { isLocalDev, isTrustedOrigin, trustedOrigins } from '../../worker/origins';
 import { call, captureConsole, LOCAL, makeEnv, PROD, signUp } from './harness';
 
@@ -38,12 +39,43 @@ describe('rate limiting', () => {
       message: 'Too many requests. Please try again later.',
     });
     expect(Number(limited.headers.get('Retry-After'))).toBeGreaterThan(0);
+    expect(limited.headers.get('X-Retry-After')).toBe(limited.headers.get('Retry-After'));
+    expect(limited.headers.get('Content-Type')).toBe('application/json');
 
     // Another client is not affected.
     expect((await attempt('203.0.113.8')).status).toBe(401);
 
     const row = d1.sqlite.prepare('SELECT "count" FROM "rateLimit" WHERE "key" = ?').get('203.0.113.7|/sign-in/email');
     expect(row).toEqual({ count: 5 });
+  });
+
+  it('keeps the 429 response headers when adding the code', async () => {
+    const original = new Response('{"message":"Too many requests. Please try again later."}', {
+      status: 429,
+      headers: { 'X-Retry-After': '42', 'Content-Type': 'text/plain', 'Content-Length': '55', Vary: 'Origin' },
+    });
+    const res = withRateLimitCode(original);
+    expect(res.status).toBe(429);
+    expect(res.headers.get('Retry-After')).toBe('42');
+    expect(res.headers.get('X-Retry-After')).toBe('42');
+    expect(res.headers.get('Vary')).toBe('Origin');
+    expect(res.headers.get('Content-Type')).toBe('application/json');
+    expect(res.headers.get('Content-Length')).toBeNull();
+    expect(await res.json()).toEqual({ code: 'TOO_MANY_REQUESTS', message: 'Too many requests. Please try again later.' });
+
+    const ok = new Response('fine');
+    expect(withRateLimitCode(ok)).toBe(ok);
+  });
+
+  it('does not count session checks', async () => {
+    const { env, d1 } = makeEnv();
+    const { cookie } = await signUp(env, 'reader@example.test', '203.0.113.30');
+    const before = d1.sqlite.prepare('SELECT count(*) AS n FROM "rateLimit"').get();
+    for (let i = 0; i < 5; i++) {
+      expect((await call(env, '/api/auth/get-session', { cookie, ip: '203.0.113.30' })).status).toBe(200);
+    }
+    expect(d1.sqlite.prepare('SELECT count(*) AS n FROM "rateLimit"').get()).toEqual(before);
+    expect(d1.sqlite.prepare('SELECT count(*) AS n FROM "rateLimit" WHERE "key" LIKE ?').get('%/get-session')).toEqual({ n: 0 });
   });
 
   it('allows 3 sign-ups per minute per IP', async () => {
@@ -129,31 +161,90 @@ describe('trusted origins', () => {
 
 describe('auth email without RESEND_API_KEY', () => {
   const leaked = (text: string) => /magic-link\/verify|reset-password\/|verify-email|token=/i.test(text);
+  const emailRoutes = [
+    ['/api/auth/sign-in/magic-link', (email: string) => ({ email, callbackURL: `${PROD}/` })],
+    ['/api/auth/send-verification-email', (email: string) => ({ email, callbackURL: `${PROD}/` })],
+    ['/api/auth/request-password-reset', (email: string) => ({ email, redirectTo: `${PROD}/` })],
+  ] as const;
 
-  it('fails closed on a production base URL: the request fails and no link is logged', async () => {
-    const { env } = makeEnv();
+  it('answers every email route with 503 EMAIL_NOT_CONFIGURED up front on a production base URL', async () => {
+    const { env, d1 } = makeEnv();
     await signUp(env, 'closed@example.test');
+    const rateLimitRows = d1.sqlite.prepare('SELECT count(*) AS n FROM "rateLimit"').get();
+    consoleCapture.lines.length = 0;
 
-    const magic = await call(env, '/api/auth/sign-in/magic-link', {
-      body: { email: 'closed@example.test', callbackURL: `${PROD}/` },
-    });
+    for (const [path, body] of emailRoutes) {
+      const answers = [];
+      for (const email of ['closed@example.test', 'nobody@example.test']) {
+        const res = await call(env, path, { body: body(email) });
+        answers.push({ status: res.status, body: await res.json() });
+      }
+      // The same answer whether or not the account exists.
+      expect(answers).toEqual([
+        { status: 503, body: { code: 'EMAIL_NOT_CONFIGURED', message: 'Email delivery is not configured' } },
+        { status: 503, body: { code: 'EMAIL_NOT_CONFIGURED', message: 'Email delivery is not configured' } },
+      ]);
+    }
+
+    // Better Auth never ran: no tokens stored, nothing counted, nothing logged.
+    expect(d1.sqlite.prepare('SELECT count(*) AS n FROM verification').get()).toEqual({ n: 0 });
+    expect(d1.sqlite.prepare('SELECT count(*) AS n FROM "rateLimit"').get()).toEqual(rateLimitRows);
+    expect(consoleCapture.lines).toEqual([]);
+  });
+
+  it('keeps the Better Auth backstop when a request reaches it anyway: 503 or a silent drop, never a logged link', async () => {
+    const { env, d1 } = makeEnv();
+    await signUp(env, 'backstop@example.test');
+    consoleCapture.lines.length = 0;
+    const auth = createAuth(env, PROD);
+    const post = (path: string, body: unknown) =>
+      auth.handler(
+        new Request(`${PROD}${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Origin: PROD, 'cf-connecting-ip': '203.0.113.40' },
+          body: JSON.stringify(body),
+        }),
+      );
+
+    const magic = await post('/api/auth/sign-in/magic-link', { email: 'backstop@example.test', callbackURL: `${PROD}/` });
     expect(magic.status).toBe(503);
     expect(await magic.json()).toMatchObject({ code: 'EMAIL_NOT_CONFIGURED' });
 
-    const verify = await call(env, '/api/auth/send-verification-email', {
-      body: { email: 'closed@example.test', callbackURL: `${PROD}/` },
-    });
+    const verify = await post('/api/auth/send-verification-email', { email: 'backstop@example.test', callbackURL: `${PROD}/` });
     expect(verify.status).toBe(503);
     expect(await verify.json()).toMatchObject({ code: 'EMAIL_NOT_CONFIGURED' });
 
-    // Better Auth sends reset emails in the background and hides failures, so responses don't reveal accounts.
-    const reset = await call(env, '/api/auth/request-password-reset', {
-      body: { email: 'closed@example.test', redirectTo: `${PROD}/` },
-    });
+    // Better Auth awaits the reset send but catches and logs its error, so the response does not reveal accounts.
+    const reset = await post('/api/auth/request-password-reset', { email: 'backstop@example.test', redirectTo: `${PROD}/` });
     expect(reset.status).toBe(200);
 
-    expect(consoleCapture.lines.length).toBeGreaterThan(0);
+    expect(consoleCapture.all()).toContain('Email delivery is not configured');
     expect(leaked(consoleCapture.all())).toBe(false);
+    expect(consoleCapture.all()).not.toContain('boxsmith:dev-email');
+    // Tokens were stored for the magic link and reset (the link itself never left the Worker).
+    expect((d1.sqlite.prepare('SELECT count(*) AS n FROM verification').get() as { n: number }).n).toBeGreaterThan(0);
+  });
+
+  it('passes the email routes through to Resend when RESEND_API_KEY is set', async () => {
+    const { env } = makeEnv({ RESEND_API_KEY: 're_test_key' });
+    const fetchMock = vi.fn(async (_url: string, _init: RequestInit) => new Response('{"id":"email_1"}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await signUp(env, 'someone@example.test');
+      fetchMock.mockClear();
+      for (const [path, body] of emailRoutes) {
+        const res = await call(env, path, { body: body('someone@example.test') });
+        expect(res.status, path).toBe(200);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const sent = fetchMock.mock.calls.map(([url, init]) => ({ url, ...(JSON.parse(String(init.body)) as { to: string[]; subject: string }) }));
+    expect(sent).toEqual([
+      expect.objectContaining({ url: 'https://api.resend.com/emails', to: ['someone@example.test'], subject: 'Your Boxsmith sign-in link' }),
+      expect.objectContaining({ url: 'https://api.resend.com/emails', to: ['someone@example.test'], subject: 'Confirm your Boxsmith email' }),
+      expect.objectContaining({ url: 'https://api.resend.com/emails', to: ['someone@example.test'], subject: 'Reset your Boxsmith password' }),
+    ]);
     expect(consoleCapture.all()).not.toContain('boxsmith:dev-email');
   });
 

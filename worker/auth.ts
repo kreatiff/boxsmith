@@ -12,6 +12,8 @@ export const RATE_LIMIT = {
   window: 60,
   max: 100,
   customRules: {
+    // Session checks are reads; don't spend a rateLimit write on each one.
+    '/get-session': false,
     '/sign-in/email': { window: 60, max: 5 },
     '/sign-up/email': { window: 60, max: 3 },
     '/sign-in/magic-link': { window: 60, max: 3 },
@@ -39,10 +41,11 @@ export function createAuth(env: WorkerEnv, requestUrl: string) {
   const baseURL = resolveBaseURL(env, requestUrl);
   const localDev = isLocalDev(baseURL);
   /**
-   * A missing email key becomes a coded 503 instead of a bare 500. Better Auth awaits the magic-link and
-   * send-verification-email sends, so those requests fail with this code; the password-reset send (and the
-   * verification email on sign-up) runs as a background task whose error it logs and swallows, so the response does
-   * not reveal whether an account exists. No link is logged either way.
+   * Backstop for a missing email key (worker/index.ts already answers the email routes with 503 up front): it becomes
+   * a coded 503 instead of a bare 500. Better Auth lets this error through for the magic-link and
+   * send-verification-email sends. It also awaits the password-reset send and the verification email on sign-up
+   * (no `advanced.backgroundTasks.handler` is set), but catches, logs and drops their errors, so those requests still
+   * succeed. No link is logged in any case.
    */
   const deliver = async (msg: EmailMessage) => {
     try {
@@ -101,6 +104,10 @@ export function createAuth(env: WorkerEnv, requestUrl: string) {
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
       // Better Auth skips origin checks when NODE_ENV is 'test'; never let the environment decide that.
       disableOriginCheck: false,
+      // createAuth runs per request, so the runtime schema check would introspect D1 (sqlite_master plus
+      // pragma_table_info for every table) on every request. Migrations are checked in tests instead
+      // (tests/worker/auth-hardening.test.ts runs Better Auth's getMigrations against migrations/*.sql).
+      database: { validateSchema: false },
     },
     emailAndPassword: {
       enabled: true,

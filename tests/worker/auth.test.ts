@@ -51,7 +51,21 @@ describe('worker auth and routing', () => {
       enabled: true,
       google: true,
       turnstileSiteKey: 'ts-site',
+      email: false,
     });
+  });
+
+  it('reports email as available with a Resend key, or without one only in local dev', async () => {
+    const email = async (env: WorkerEnv, base: string) => {
+      const res = await worker.fetch(new Request(`${base}/api/auth/capabilities`), env);
+      return ((await res.json()) as { email: unknown }).email;
+    };
+    expect(await email(makeEnv(), 'https://boxsmith.1pod.top')).toBe(false);
+    expect(await email(makeEnv({ RESEND_API_KEY: 're_test' }), 'https://boxsmith.1pod.top')).toBe(true);
+    expect(await email(makeEnv(), 'http://127.0.0.1:8787')).toBe(true);
+    expect(await email(makeEnv(), 'http://localhost:5173')).toBe(true);
+    // BETTER_AUTH_URL decides, not the request host.
+    expect(await email(makeEnv({ BETTER_AUTH_URL: 'https://boxsmith.1pod.top' }), 'http://127.0.0.1:8787')).toBe(false);
   });
 
   it('returns 503 on /api/auth/* when BETTER_AUTH_SECRET is missing', async () => {
@@ -84,6 +98,8 @@ describe('worker auth and routing', () => {
     const env = makeEnv();
     const apiRes = await worker.fetch(new Request('https://boxsmith.1pod.top/api/unknown'), env);
     expect(apiRes.status).toBe(404);
+    expect(apiRes.headers.get('Content-Type')).toBe('application/json');
+    expect(await apiRes.json()).toEqual({ code: 'NOT_FOUND', message: 'Not found' });
 
     const pageRes = await worker.fetch(new Request('https://boxsmith.1pod.top/p/123'), env);
     expect(pageRes.status).toBe(200);

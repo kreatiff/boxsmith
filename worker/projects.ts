@@ -95,7 +95,11 @@ async function withOwner(
   if (!env.BETTER_AUTH_SECRET) {
     return apiError(503, 'AUTH_NOT_CONFIGURED', 'Authentication secret is not configured');
   }
-  const session = await createAuth(env, request.url).api.getSession({ headers: request.headers });
+  // Read-only: a project call never extends the session or sets a cookie (GET /api/auth/get-session does that).
+  const session = await createAuth(env, request.url).api.getSession({
+    headers: request.headers,
+    query: { disableRefresh: true },
+  });
   if (!session) return apiError(401, 'UNAUTHORIZED', 'Sign in to use cloud projects');
   return handler(session.user.id);
 }
@@ -141,15 +145,22 @@ async function readCapped(body: ReadableStream<Uint8Array> | null, max: number):
   return out;
 }
 
-/** Runs `parseProject` on the body's `doc`; the stored text is the parsed project, never the client's JSON. */
+const invalidProject = (): Parsed<never> => ({
+  ok: false,
+  response: apiError(400, 'INVALID_PROJECT', 'Not a Boxsmith project, or one saved by a newer version of Boxsmith'),
+});
+
+/**
+ * Runs `parseProject` on the body's `doc`; the stored text is the parsed project, never the client's JSON.
+ * `parseProject` also takes legacy single-box files and repairs what it can (any object without `boxes`, even `{}`,
+ * becomes a default project). That suits file import, not the API: clients send the current format, so a doc must be
+ * an object with a `boxes` array before it gets that far.
+ */
 function parseDoc(body: JsonObject): Parsed<{ name: string; doc: string }> {
-  const project = parseProject(body.doc);
-  if (!project) {
-    return {
-      ok: false,
-      response: apiError(400, 'INVALID_PROJECT', 'Not a Boxsmith project, or one saved by a newer version of Boxsmith'),
-    };
-  }
+  const raw = body.doc;
+  if (!isObject(raw) || !Array.isArray(raw.boxes)) return invalidProject();
+  const project = parseProject(raw);
+  if (!project) return invalidProject();
   const doc = JSON.stringify(project);
   if (new TextEncoder().encode(doc).byteLength >= MAX_DOC_BYTES) return { ok: false, response: tooLarge() };
   return { ok: true, value: { name: project.name, doc } };
@@ -164,7 +175,8 @@ function isProjectLimitError(e: unknown): boolean {
 
 async function listProjects(env: WorkerEnv, owner: string): Promise<Response> {
   const { results } = await env.DB.prepare(
-    'SELECT id, name, box_count, updated_at, share_id FROM projects WHERE owner_id = ? ORDER BY updated_at DESC',
+    `SELECT id, name, box_count AS boxCount, updated_at AS updatedAt, share_id AS shareId
+     FROM projects WHERE owner_id = ? ORDER BY updated_at DESC`,
   )
     .bind(owner)
     .all();

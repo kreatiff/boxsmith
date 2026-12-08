@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseProject } from '../../src/model/project';
 import type { WorkerEnv } from '../../worker/env';
 import { MAX_BODY_BYTES } from '../../worker/projects';
+import { RATE_LIMIT } from '../../worker/auth';
 import type { D1Shim } from './d1';
 import { call, captureConsole, LOCAL, makeEnv, PASSWORD, signUp } from './harness';
 
@@ -77,6 +78,53 @@ describe('authentication', () => {
     expect(await res.json()).toMatchObject({ code: 'AUTH_NOT_CONFIGURED' });
     expect((await call(noAuth, `/api/shared/${shareId}`)).status).toBe(200);
   });
+
+  it('checks the session with plain reads: no schema introspection, no rate-limit write', async () => {
+    const sqlSince = async (p: Promise<Response>) => {
+      const start = d1.queries.length;
+      const res = await p;
+      return { status: res.status, sql: d1.queries.slice(start) };
+    };
+
+    // No session cookie: answered without touching D1.
+    expect(await sqlSince(call(env, '/api/projects'))).toEqual({ status: 401, sql: [] });
+
+    const list = await sqlSince(call(env, '/api/projects', { cookie: alice.cookie }));
+    expect(list.status).toBe(200);
+    expect(list.sql, list.sql.join(' | ')).toHaveLength(3); // session, user, projects
+    expect(list.sql.join(' | ')).not.toMatch(/sqlite_master|pragma_table_info|rateLimit/i);
+
+    const session = await sqlSince(call(env, '/api/auth/get-session', { cookie: alice.cookie }));
+    expect(session.status).toBe(200);
+    expect(session.sql, session.sql.join(' | ')).toHaveLength(2); // session, user
+    expect(session.sql.join(' | ')).not.toMatch(/sqlite_master|pragma_table_info|rateLimit/i);
+    expect(RATE_LIMIT.customRules['/get-session']).toBe(false);
+  });
+
+  it('never refreshes the session from a project route', async () => {
+    const DAY = 86_400_000;
+    // Five days left of seven: past Better Auth's one-day update age, so a refreshing read would extend it.
+    const aged = { expiresAt: new Date(Date.now() + 5 * DAY).toISOString(), updatedAt: new Date(Date.now() - 2 * DAY).toISOString() };
+    const sessionRow = () =>
+      d1.sqlite.prepare('SELECT expiresAt, updatedAt FROM session WHERE userId = ?').get(alice.userId) as typeof aged;
+    d1.sqlite.prepare('UPDATE session SET expiresAt = ?, updatedAt = ? WHERE userId = ?').run(aged.expiresAt, aged.updatedAt, alice.userId);
+
+    const { id } = await create(alice.cookie);
+    for (const res of [
+      await call(env, '/api/projects', { cookie: alice.cookie }),
+      await call(env, `/api/projects/${id}`, { cookie: alice.cookie }),
+      await call(env, `/api/projects/${id}`, { method: 'PUT', body: { doc: sampleDoc, revision: 1 }, cookie: alice.cookie }),
+    ]) {
+      expect(res.status).toBe(200);
+      expect(res.headers.getSetCookie()).toEqual([]);
+    }
+    expect(sessionRow()).toEqual(aged);
+
+    // Control: the session endpoint itself does refresh an aged session.
+    const refreshed = await call(env, '/api/auth/get-session', { cookie: alice.cookie });
+    expect(refreshed.status).toBe(200);
+    expect(Date.parse(sessionRow().expiresAt)).toBeGreaterThan(Date.parse(aged.expiresAt) + DAY);
+  });
 });
 
 describe('create, list and load', () => {
@@ -94,7 +142,7 @@ describe('create, list and load', () => {
     const list = await call(env, '/api/projects', { cookie: alice.cookie });
     expect(list.status).toBe(200);
     expect(await list.json()).toEqual({
-      projects: [{ id: created.id, name: 'Bits and bobs', box_count: 2, updated_at: created.updatedAt, share_id: null }],
+      projects: [{ id: created.id, name: 'Bits and bobs', boxCount: 2, updatedAt: created.updatedAt, shareId: null }],
     });
 
     const load = await call(env, `/api/projects/${created.id}`, { cookie: alice.cookie });
@@ -232,6 +280,45 @@ describe('request validation', () => {
     expect(rowOf(id)).toMatchObject({ revision: 1 });
   });
 
+  it('requires doc to be an object with a boxes array, even where parseProject would repair it', async () => {
+    const { id } = await create(alice.cookie);
+    const before = rowOf(id);
+    // parseProject turns the first three into a default one-box project (legacy formats, file import).
+    const notCurrent = [{}, { format: 1, params: {} }, { name: 'Just a name' }, { ...sampleDoc, boxes: 'x' }, { ...sampleDoc, boxes: {} }];
+    for (const doc of notCurrent) {
+      const post = await call(env, '/api/projects', { body: { doc }, cookie: alice.cookie });
+      expect(post.status).toBe(400);
+      expect(await post.json()).toMatchObject({ code: 'INVALID_PROJECT' });
+      const put = await call(env, `/api/projects/${id}`, { method: 'PUT', body: { doc, revision: 1 }, cookie: alice.cookie });
+      expect(put.status).toBe(400);
+      expect(await put.json()).toMatchObject({ code: 'INVALID_PROJECT' });
+    }
+    expect(parseProject({})).not.toBeNull();
+    expect(countFor(alice.userId)).toBe(1);
+    expect(rowOf(id)).toEqual(before);
+  });
+
+  it('returns 413 when the parsed doc reaches 256 KiB, even though the request body fits', async () => {
+    const { id } = await create(alice.cookie);
+    const before = rowOf(id);
+    const removed = Array.from({ length: 370 }, () => ['x', 19, 20]);
+    const doc = {
+      ...sampleDoc,
+      boxes: Array.from({ length: 50 }, (_, i) => ({ id: `b${i}`, name: `Box ${i}`, quantity: 1, params: { dividers: { removed } } })),
+    };
+    const text = JSON.stringify({ doc });
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThan(MAX_BODY_BYTES);
+    expect(new TextEncoder().encode(JSON.stringify(parseProject(doc))).byteLength).toBeGreaterThanOrEqual(262_144);
+
+    const post = await call(env, '/api/projects', { text, cookie: alice.cookie });
+    expect(post.status).toBe(413);
+    expect(await post.json()).toMatchObject({ code: 'PAYLOAD_TOO_LARGE' });
+    const put = await call(env, `/api/projects/${id}`, { method: 'PUT', text: JSON.stringify({ doc, revision: 1 }), cookie: alice.cookie });
+    expect(put.status).toBe(413);
+    expect(countFor(alice.userId)).toBe(1);
+    expect(rowOf(id)).toEqual(before);
+  });
+
   it('rejects malformed JSON bodies with 400', async () => {
     const bad = await call(env, '/api/projects', { text: '{"doc":', cookie: alice.cookie });
     expect(bad.status).toBe(400);
@@ -338,8 +425,8 @@ describe('sharing', () => {
     // Turning it on again keeps the same link.
     expect(await (await share(true)).json()).toEqual({ shareId });
 
-    const list = (await (await call(env, '/api/projects', { cookie: alice.cookie })).json()) as { projects: { share_id: string }[] };
-    expect(list.projects[0].share_id).toBe(shareId);
+    const list = (await (await call(env, '/api/projects', { cookie: alice.cookie })).json()) as { projects: { shareId: string }[] };
+    expect(list.projects[0].shareId).toBe(shareId);
 
     const anon = await call(env, `/api/shared/${shareId}`);
     expect(anon.status).toBe(200);

@@ -1,6 +1,7 @@
 import { createAuth, validatePasswordStrength } from './auth';
 import type { WorkerEnv } from './env';
-import { json } from './http';
+import { apiError, json, withRateLimitCode } from './http';
+import { isLocalDev, resolveBaseURL } from './origins';
 import { handleProjects, isProjectsPath } from './projects';
 
 const PASSWORD_GUARDED_PATHS = new Set([
@@ -9,17 +10,16 @@ const PASSWORD_GUARDED_PATHS = new Set([
   '/api/auth/change-password',
 ]);
 
-/** Better Auth's 429 body has no `code`; add the one the client maps to "Too many attempts". */
-function withRateLimitCode(res: Response): Response {
-  if (res.status !== 429) return res;
-  const retryAfter = res.headers.get('X-Retry-After') ?? '60';
-  return new Response(
-    JSON.stringify({ code: 'TOO_MANY_REQUESTS', message: 'Too many requests. Please try again later.' }),
-    {
-      status: 429,
-      headers: { 'Content-Type': 'application/json', 'Retry-After': retryAfter, 'X-Retry-After': retryAfter },
-    },
-  );
+/** Routes that only exist to send an email; each answers 503 up front when this deployment cannot send one. */
+const EMAIL_PATHS = new Set([
+  '/api/auth/sign-in/magic-link',
+  '/api/auth/send-verification-email',
+  '/api/auth/request-password-reset',
+]);
+
+/** Email works with a Resend key, or without one in local dev (links are logged to the console instead). */
+function emailEnabled(env: WorkerEnv, requestUrl: string): boolean {
+  return Boolean(env.RESEND_API_KEY) || isLocalDev(resolveBaseURL(env, requestUrl));
 }
 
 async function checkPasswordBody(request: Request): Promise<Response | null> {
@@ -60,6 +60,7 @@ export default {
         enabled: Boolean(env.BETTER_AUTH_SECRET),
         google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
         turnstileSiteKey: env.TURNSTILE_SITE_KEY || null,
+        email: emailEnabled(env, request.url),
       });
     }
 
@@ -73,6 +74,10 @@ export default {
           503,
         );
       }
+      // Same answer for every address, before any lookup, so it says nothing about which accounts exist.
+      if (request.method === 'POST' && EMAIL_PATHS.has(pathname) && !emailEnabled(env, request.url)) {
+        return apiError(503, 'EMAIL_NOT_CONFIGURED', 'Email delivery is not configured');
+      }
       if (request.method === 'POST' && PASSWORD_GUARDED_PATHS.has(pathname)) {
         const weak = await checkPasswordBody(request);
         if (weak) return weak;
@@ -85,7 +90,7 @@ export default {
     }
 
     if (pathname.startsWith('/api/')) {
-      return json({ error: 'Not found' }, 404);
+      return apiError(404, 'NOT_FOUND', 'Not found');
     }
 
     return env.ASSETS.fetch(request);

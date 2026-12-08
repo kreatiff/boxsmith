@@ -1,4 +1,3 @@
-/// <reference types="node" />
 /**
  * A small Cloudflare D1 stand-in over `node:sqlite` (Node 24, SQLite 3.51) for Worker tests that need real SQL.
  *
