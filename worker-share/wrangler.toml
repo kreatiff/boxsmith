@@ -1,0 +1,15 @@
+name = "boxsmith-share"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+[vars]
+# Origins allowed to upload. Add your deployed Boxsmith origin(s).
+ALLOWED_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "boxsmith-share"
+
+# Sweep expired files every 15 minutes (reads already refuse expired files).
+[triggers]
+crons = ["*/15 * * * *"]

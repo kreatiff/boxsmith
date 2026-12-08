@@ -9,6 +9,7 @@ import { geometryWorker } from '../worker/client';
 import { useViewStore } from '../store/useViewStore';
 import { THEMES } from './themes';
 import { downloadBlob, exportFilename } from '../export/download';
+import { SHARE_ENDPOINT, launchSlicer, uploadForSlicer } from '../export/openInSlicer';
 import type { BuildResult } from '../geometry/assemble';
 
 export function Toolbar() {
@@ -42,14 +43,27 @@ export function Toolbar() {
   };
   const exportStl = () => withFresh((r) => downloadBlob(encodeStl(r.positions, r.indices), exportFilename(params, 'stl'), 'model/stl'));
   const exportLidStl = () => withFresh((r) => r.lid && downloadBlob(encodeStl(r.lid.positions, r.lid.indices), exportFilename(params, 'lid.stl'), 'model/stl'));
-  const export3mf = () =>
-    withFresh((r) => {
-      const title = exportFilename(params, '').slice(0, -1);
-      const objects = [{ name: title, positions: r.positions, indices: r.indices }];
-      if (r.lid) objects.push({ name: `${title} lid`, positions: r.lid.positions, indices: r.lid.indices });
-      const place = centreOnBed(objects, { x: params.printer.bedX, y: params.printer.bedY });
-      downloadBlob(encodeThreeMfObjects(objects, { title, place }) as BlobPart, exportFilename(params, '3mf'), 'model/3mf');
-    });
+  const build3mf = (r: BuildResult) => {
+    const title = exportFilename(params, '').slice(0, -1);
+    const objects = [{ name: title, positions: r.positions, indices: r.indices }];
+    if (r.lid) objects.push({ name: `${title} lid`, positions: r.lid.positions, indices: r.lid.indices });
+    const place = centreOnBed(objects, { x: params.printer.bedX, y: params.printer.bedY });
+    return encodeThreeMfObjects(objects, { title, place });
+  };
+  const export3mf = () => withFresh((r) => downloadBlob(build3mf(r) as BlobPart, exportFilename(params, '3mf'), 'model/3mf'));
+  const openInBambu = async () => {
+    setBusy(true);
+    try {
+      const r = await geometryWorker().build(params, 'full');
+      const url = await uploadForSlicer(build3mf(r), exportFilename(params, '3mf'));
+      launchSlicer('bambustudio', url);
+      say('Opening Bambu Studio... if nothing happens, check it is installed');
+    } catch (e) {
+      say(`Could not open Bambu Studio: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
   const saveJson = () => downloadBlob(JSON.stringify(params, null, 2), exportFilename(params, 'box.json'), 'application/json');
   const share = async () => {
     const url = shareUrl(params);
@@ -110,6 +124,16 @@ export function Toolbar() {
         <button className="ghost" onClick={() => load({ ...DEFAULT_PARAMS, printer: params.printer })}>Reset</button>
         <button className="ghost" onClick={exportStl} disabled={!result || busy}>{result?.lid ? 'Box STL' : 'STL'}</button>
         {result?.lid && <button className="ghost" onClick={exportLidStl} disabled={busy}>Lid STL</button>}
+        {SHARE_ENDPOINT && (
+          <button
+            className="ghost"
+            onClick={openInBambu}
+            disabled={!result || busy}
+            title="Uploads a temporary copy (5 minutes) so Bambu Studio can fetch it"
+          >
+            Open in Bambu Studio
+          </button>
+        )}
         <button className="primary" onClick={export3mf} disabled={!result || busy}>Export 3MF</button>
       </div>
       {toast && <div className="toast" role="status">{toast}</div>}
