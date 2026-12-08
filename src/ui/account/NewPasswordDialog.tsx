@@ -5,15 +5,19 @@ const hasStrongPassword = (p: string) => p.length >= 10 && /[A-Za-z]/.test(p) &&
 
 export function NewPasswordDialog({
   open,
+  mode,
   title,
   onClose,
 }: {
   open: boolean;
+  mode: 'recover' | 'change';
   title: string;
   onClose: () => void;
 }) {
-  const setNewPassword = useAuthStore((s) => s.setNewPassword);
+  const resetPasswordWithToken = useAuthStore((s) => s.resetPasswordWithToken);
+  const changePassword = useAuthStore((s) => s.changePassword);
 
+  const [currentPassword, setCurrentPassword] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [busy, setBusy] = useState(false);
@@ -22,6 +26,7 @@ export function NewPasswordDialog({
 
   useEffect(() => {
     if (!open) {
+      setCurrentPassword('');
       setPassword('');
       setConfirm('');
       setError(null);
@@ -40,6 +45,10 @@ export function NewPasswordDialog({
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    if (mode === 'change' && !currentPassword) {
+      setError('Enter your current password');
+      return;
+    }
     if (!hasStrongPassword(password)) {
       setError('Use at least 10 characters with both letters and numbers');
       return;
@@ -50,7 +59,10 @@ export function NewPasswordDialog({
     }
     setBusy(true);
     try {
-      const res = await setNewPassword(password);
+      const res =
+        mode === 'recover'
+          ? await resetPasswordWithToken(password)
+          : await changePassword(currentPassword, password);
       if (res.ok) setSaved(true);
       else setError(res.message);
     } finally {
@@ -84,6 +96,19 @@ export function NewPasswordDialog({
           </div>
         ) : (
           <form className="auth-form" onSubmit={onSubmit}>
+            {mode === 'change' && (
+              <label className="auth-field">
+                <span>Current password</span>
+                <input
+                  type="password"
+                  autoComplete="current-password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  disabled={busy}
+                />
+              </label>
+            )}
             <label className="auth-field">
               <span>New password</span>
               <input

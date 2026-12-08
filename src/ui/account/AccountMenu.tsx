@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CLOUD_ENABLED } from '../../cloud/supabase';
+import { CLOUD_ENABLED } from '../../cloud/auth';
 import { useAuthStore } from '../../store/useAuthStore';
 import { NewPasswordDialog } from './NewPasswordDialog';
 import { SignInDialog } from './SignInDialog';
@@ -47,8 +47,8 @@ export function AccountMenu() {
   if (!CLOUD_ENABLED) return null;
 
   const recovering = status === 'recovering';
-  const avatarUrl = safeAvatarUrl(user?.user_metadata?.avatar_url);
-  const label = (user?.email || (user?.user_metadata?.full_name as string | undefined) || '?').trim();
+  const avatarUrl = safeAvatarUrl(user?.image);
+  const label = (user?.email || user?.name || '?').trim();
   const initial = (label[0] || '?').toUpperCase();
 
   return (
@@ -106,11 +106,12 @@ export function AccountMenu() {
       <SignInDialog open={signInOpen} onClose={() => setSignInOpen(false)} />
       <NewPasswordDialog
         open={recovering || changePasswordOpen}
+        mode={recovering ? 'recover' : 'change'}
         title={recovering ? 'Set a new password' : 'Change password'}
         onClose={() => {
           setChangePasswordOpen(false);
           if (recovering) {
-            useAuthStore.setState((s) => ({ status: s.user ? 'signed-in' : 'signed-out' }));
+            useAuthStore.setState((s) => ({ status: s.user ? 'signed-in' : 'signed-out', resetToken: null }));
           }
         }}
       />

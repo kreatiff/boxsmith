@@ -1,5 +1,4 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { TURNSTILE_SITE_KEY } from '../../cloud/supabase';
 import { useAuthStore } from '../../store/useAuthStore';
 import { TurnstileWidget } from './TurnstileWidget';
 
@@ -9,6 +8,9 @@ const hasStrongPassword = (p: string) => p.length >= 10 && /[A-Za-z]/.test(p) &&
 
 export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const status = useAuthStore((s) => s.status);
+  const googleEnabled = useAuthStore((s) => s.googleEnabled);
+  const turnstileSiteKey = useAuthStore((s) => s.turnstileSiteKey);
+  const loadCapabilities = useAuthStore((s) => s.loadCapabilities);
   const signInWithGoogle = useAuthStore((s) => s.signInWithGoogle);
   const signInWithPassword = useAuthStore((s) => s.signInWithPassword);
   const sendMagicLink = useAuthStore((s) => s.sendMagicLink);
@@ -29,8 +31,20 @@ export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => 
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    if (open && status === 'signed-in') onClose();
-  }, [open, status, onClose]);
+    if (!open) {
+      setView('signin');
+      setMagicLink(false);
+      setPassword('');
+      setConfirm('');
+      setError(null);
+      setNeedsConfirmation(false);
+      setNotice(null);
+      setCaptchaToken(null);
+      return;
+    }
+    void loadCapabilities();
+    if (status === 'signed-in') onClose();
+  }, [open, status, onClose, loadCapabilities]);
 
   useEffect(() => {
     if (!open) return;
@@ -53,7 +67,7 @@ export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => 
     setResetKey((k) => k + 1);
   };
 
-  const needsCaptcha = Boolean(TURNSTILE_SITE_KEY);
+  const needsCaptcha = Boolean(turnstileSiteKey);
   const captchaBlocked = needsCaptcha && !captchaToken;
 
   const onSubmit = async (e: FormEvent) => {
@@ -96,8 +110,12 @@ export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => 
         }
       } else if (view === 'signup') {
         const res = await signUp(trimmedEmail, password, token);
-        if (res.ok) setNotice('Check your email to confirm your account.');
-        else setError(res.message);
+        if (res.ok) {
+          if (useAuthStore.getState().status === 'signed-in') onClose();
+          else setNotice('Check your email to confirm your account.');
+        } else {
+          setError(res.message);
+        }
       } else {
         const res = await sendPasswordReset(trimmedEmail, token);
         if (res.ok) setNotice('Check your email for a password reset link.');
@@ -170,7 +188,7 @@ export function SignInDialog({ open, onClose }: { open: boolean; onClose: () => 
           </div>
         ) : (
           <>
-            {view === 'signin' && (
+            {view === 'signin' && googleEnabled && (
               <>
                 <button type="button" className="auth-google" disabled={busy} onClick={handleGoogle}>
                   <svg viewBox="0 0 18 18" width="18" height="18" aria-hidden>

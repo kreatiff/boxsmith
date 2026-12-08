@@ -1,6 +1,21 @@
-import type { Subscription, User } from '@supabase/supabase-js';
 import { create } from 'zustand';
-import { shouldInitAtStartup, supabase } from '../cloud/supabase';
+import {
+  changePassword,
+  getCapabilities,
+  getSession,
+  requestPasswordReset,
+  resetPassword,
+  sendVerificationEmail,
+  setAuthHint,
+  shouldInitAtStartup,
+  signInWithEmail,
+  signInWithGoogle as apiSignInWithGoogle,
+  signInWithMagicLink,
+  signOut as apiSignOut,
+  signUpWithEmail,
+  TURNSTILE_SITE_KEY,
+  type AuthUser,
+} from '../cloud/auth';
 
 export type AuthStatus = 'unknown' | 'signed-out' | 'signed-in' | 'recovering';
 
@@ -13,30 +28,54 @@ export type AuthErrorLike = { code?: string; message?: string } | null | undefin
 export function mapAuthError(err: AuthErrorLike): Exclude<AuthResult, { ok: true }> {
   const code = err?.code;
   switch (code) {
+    case 'INVALID_EMAIL_OR_PASSWORD':
     case 'invalid_credentials':
       return { ok: false, code, message: 'Wrong email or password' };
+    case 'INVALID_PASSWORD':
+      return { ok: false, code, message: 'Current password is incorrect' };
+    case 'EMAIL_NOT_VERIFIED':
     case 'email_not_confirmed':
       return { ok: false, code, message: 'Confirm your email first', needsConfirmation: true };
+    case 'WEAK_PASSWORD':
+    case 'PASSWORD_TOO_SHORT':
     case 'weak_password':
       return { ok: false, code, message: 'Use at least 10 characters with both letters and numbers' };
+    case 'TOO_MANY_REQUESTS':
     case 'over_email_send_rate_limit':
     case 'over_request_rate_limit':
       return { ok: false, code, message: 'Too many attempts, try again in a few minutes' };
+    case 'USER_ALREADY_EXISTS':
+    case 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL':
     case 'user_already_exists':
       return { ok: false, code, message: 'That email already has an account. Sign in instead' };
+    case 'CAPTCHA_VERIFICATION_FAILED':
+    case 'MISSING_RESPONSE':
     case 'captcha_failed':
       return { ok: false, code, message: 'Security check failed. Please try again' };
-    case 'email_address_not_authorized':
-      return { ok: false, code, message: 'Email delivery is not configured for this address yet' };
+    case 'INVALID_TOKEN':
+    case 'TOKEN_EXPIRED':
+      return { ok: false, code, message: 'That reset link has expired. Request a new one' };
+    case 'AUTH_NOT_CONFIGURED':
+      return { ok: false, code, message: 'Accounts are not configured on this server yet' };
+    case 'NETWORK_ERROR':
+      return { ok: false, code, message: 'Could not reach the server. Check your connection' };
     default:
       return { ok: false, code, message: err?.message || 'Something went wrong. Please try again' };
   }
 }
 
-const AUTH_QUERY_PARAMS = ['code', 'error', 'error_code', 'error_description'];
+const AUTH_QUERY_PARAMS = ['token', 'reset', 'auth', 'error', 'error_description'];
 
-/** Drop PKCE `?code=` (and auth redirect error params) while keeping unrelated query params and `#P=`/`#p=` hashes. */
-export function stripAuthCodeFromUrl(): void {
+export function readResetTokenFromUrl(): string | null {
+  if (typeof location === 'undefined') return null;
+  const params = new URLSearchParams(location.search);
+  const token = params.get('token');
+  if (!token) return null;
+  return params.has('reset') || location.pathname.includes('reset-password') ? token : null;
+}
+
+/** Drop auth redirect params (`?token=`, `?reset=`, `?auth=`, `?error=`) while preserving unrelated query params and `#P=`/`#p=` hashes. */
+export function stripAuthParamsFromUrl(): void {
   if (typeof location === 'undefined' || typeof history === 'undefined') return;
   const params = new URLSearchParams(location.search);
   let changed = false;
@@ -53,178 +92,150 @@ export function stripAuthCodeFromUrl(): void {
 }
 
 type AuthStore = {
-  user: User | null;
+  user: AuthUser | null;
   status: AuthStatus;
+  resetToken: string | null;
+  googleEnabled: boolean;
+  turnstileSiteKey: string | null;
   init: () => Promise<void>;
+  loadCapabilities: () => Promise<void>;
   signInWithGoogle: () => Promise<AuthResult>;
   sendMagicLink: (email: string, captchaToken?: string) => Promise<AuthResult>;
   signUp: (email: string, password: string, captchaToken?: string) => Promise<AuthResult>;
   signInWithPassword: (email: string, password: string, captchaToken?: string) => Promise<AuthResult>;
   resendConfirmation: (email: string, captchaToken?: string) => Promise<AuthResult>;
   sendPasswordReset: (email: string, captchaToken?: string) => Promise<AuthResult>;
-  setNewPassword: (password: string) => Promise<AuthResult>;
+  resetPasswordWithToken: (newPassword: string) => Promise<AuthResult>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<AuthResult>;
   signOut: () => Promise<void>;
 };
 
 let initPromise: Promise<void> | null = null;
-let authSubscription: Subscription | null = null;
+let capabilitiesPromise: Promise<void> | null = null;
 
-function redirectUrl(path = location.pathname): string {
-  return `${location.origin}${path}`;
-}
-
-async function runAuthCall(fn: () => Promise<{ error: AuthErrorLike }>): Promise<AuthResult> {
-  try {
-    const { error } = await fn();
-    if (error) return mapAuthError(error);
-    return { ok: true };
-  } catch (e) {
-    return mapAuthError({ message: e instanceof Error ? e.message : String(e) });
-  }
+function callbackUrl(extraQuery = 'auth=1'): string {
+  const qs = extraQuery ? `?${extraQuery}` : '';
+  return `${location.origin}${location.pathname}${qs}`;
 }
 
 export const useAuthStore = create<AuthStore>()((set, get) => ({
   user: null,
   status: shouldInitAtStartup() ? 'unknown' : 'signed-out',
+  resetToken: null,
+  googleEnabled: true,
+  turnstileSiteKey: TURNSTILE_SITE_KEY,
 
   init: () => {
     if (initPromise) return initPromise;
     initPromise = (async () => {
-      try {
-        const client = await supabase();
-        const { data: subData } = client.auth.onAuthStateChange((event, session) => {
-          if (event === 'PASSWORD_RECOVERY') {
-            set({ user: session?.user ?? null, status: 'recovering' });
-            return;
-          }
-          if (session?.user) {
-            set({ user: session.user, status: 'signed-in' });
-          } else {
-            set({ user: null, status: 'signed-out' });
-          }
-        });
-        authSubscription = subData.subscription;
+      const token = readResetTokenFromUrl();
+      if (token) {
+        stripAuthParamsFromUrl();
+        set({ user: null, status: 'recovering', resetToken: token });
+        return;
+      }
 
-        const { data, error } = await client.auth.getSession();
-        if (error) {
-          set({ user: null, status: 'signed-out' });
-        } else if (get().status !== 'recovering') {
-          const user = data.session?.user ?? null;
-          set({ user, status: user ? 'signed-in' : 'signed-out' });
-        }
-        stripAuthCodeFromUrl();
-      } catch {
-        set({ user: null, status: 'signed-out' });
+      const res = await getSession();
+      stripAuthParamsFromUrl();
+      if (res.ok && res.data?.user) {
+        setAuthHint(true);
+        set({ user: res.data.user, status: 'signed-in', resetToken: null });
+      } else {
+        setAuthHint(false);
+        set({ user: null, status: 'signed-out', resetToken: null });
       }
     })();
     return initPromise;
   },
 
+  loadCapabilities: () => {
+    if (capabilitiesPromise) return capabilitiesPromise;
+    capabilitiesPromise = (async () => {
+      const res = await getCapabilities();
+      if (res.ok) {
+        set({
+          googleEnabled: res.data.google,
+          turnstileSiteKey: res.data.turnstileSiteKey || TURNSTILE_SITE_KEY,
+        });
+      }
+    })();
+    return capabilitiesPromise;
+  },
+
   signInWithGoogle: async () => {
-    await get().init();
-    return runAuthCall(async () => {
-      const client = await supabase();
-      return client.auth.signInWithOAuth({
-        provider: 'google',
-        options: { redirectTo: redirectUrl() },
-      });
-    });
+    const res = await apiSignInWithGoogle(callbackUrl('auth=1'));
+    if (!res.ok) return mapAuthError(res);
+    if (res.data.url && typeof location !== 'undefined') {
+      location.assign(res.data.url);
+    }
+    return { ok: true };
   },
 
   sendMagicLink: async (email, captchaToken) => {
-    await get().init();
-    return runAuthCall(async () => {
-      const client = await supabase();
-      return client.auth.signInWithOtp({
-        email,
-        options: {
-          emailRedirectTo: redirectUrl(),
-          ...(captchaToken ? { captchaToken } : {}),
-        },
-      });
-    });
+    const res = await signInWithMagicLink(email, callbackUrl('auth=1'), captchaToken);
+    return res.ok ? { ok: true } : mapAuthError(res);
   },
 
   signUp: async (email, password, captchaToken) => {
-    await get().init();
-    return runAuthCall(async () => {
-      const client = await supabase();
-      return client.auth.signUp({
-        email,
-        password,
-        options: {
-          emailRedirectTo: redirectUrl(),
-          ...(captchaToken ? { captchaToken } : {}),
-        },
-      });
-    });
+    const name = email.split('@')[0]?.trim() || 'Maker';
+    const res = await signUpWithEmail(email, password, name, callbackUrl('auth=1'), captchaToken);
+    if (!res.ok) return mapAuthError(res);
+    // When email verification is disabled (e.g. local dev) Better Auth signs the user in immediately.
+    const sess = await getSession();
+    if (sess.ok && sess.data?.user) {
+      setAuthHint(true);
+      set({ user: sess.data.user, status: 'signed-in', resetToken: null });
+    }
+    return { ok: true };
   },
 
   signInWithPassword: async (email, password, captchaToken) => {
-    await get().init();
-    return runAuthCall(async () => {
-      const client = await supabase();
-      return client.auth.signInWithPassword({
-        email,
-        password,
-        options: captchaToken ? { captchaToken } : undefined,
-      });
-    });
+    const res = await signInWithEmail(email, password, callbackUrl('auth=1'), captchaToken);
+    if (!res.ok) return mapAuthError(res);
+    setAuthHint(true);
+    set({ user: res.data.user, status: 'signed-in', resetToken: null });
+    return { ok: true };
   },
 
   resendConfirmation: async (email, captchaToken) => {
-    await get().init();
-    return runAuthCall(async () => {
-      const client = await supabase();
-      return client.auth.resend({
-        type: 'signup',
-        email,
-        options: {
-          emailRedirectTo: redirectUrl(),
-          ...(captchaToken ? { captchaToken } : {}),
-        },
-      });
-    });
+    const res = await sendVerificationEmail(email, callbackUrl('auth=1'), captchaToken);
+    return res.ok ? { ok: true } : mapAuthError(res);
   },
 
   sendPasswordReset: async (email, captchaToken) => {
-    await get().init();
-    return runAuthCall(async () => {
-      const client = await supabase();
-      return client.auth.resetPasswordForEmail(email, {
-        redirectTo: redirectUrl('/'),
-        ...(captchaToken ? { captchaToken } : {}),
-      });
-    });
+    const res = await requestPasswordReset(email, `${location.origin}/?reset=1`, captchaToken);
+    return res.ok ? { ok: true } : mapAuthError(res);
   },
 
-  setNewPassword: async (password) => {
-    await get().init();
-    const res = await runAuthCall(async () => {
-      const client = await supabase();
-      return client.auth.updateUser({ password });
-    });
-    if (res.ok && get().status === 'recovering') {
-      set({ status: get().user ? 'signed-in' : 'signed-out' });
-    }
-    return res;
+  resetPasswordWithToken: async (newPassword) => {
+    const token = get().resetToken;
+    if (!token) return { ok: false, message: 'That reset link has expired. Request a new one' };
+    const res = await resetPassword(newPassword, token);
+    if (!res.ok) return mapAuthError(res);
+    set({ resetToken: null, status: get().user ? 'signed-in' : 'signed-out' });
+    return { ok: true };
+  },
+
+  changePassword: async (currentPassword, newPassword) => {
+    const res = await changePassword(currentPassword, newPassword);
+    return res.ok ? { ok: true } : mapAuthError(res);
   },
 
   signOut: async () => {
-    try {
-      const client = await supabase();
-      await client.auth.signOut();
-    } catch {
-      // Even if signOut fails offline or unconfigured, clear local auth state.
-    } finally {
-      set({ user: null, status: 'signed-out' });
-    }
+    await apiSignOut();
+    setAuthHint(false);
+    set({ user: null, status: 'signed-out', resetToken: null });
   },
 }));
 
 export function resetAuthStoreForTests(): void {
-  authSubscription?.unsubscribe();
-  authSubscription = null;
   initPromise = null;
-  useAuthStore.setState({ user: null, status: shouldInitAtStartup() ? 'unknown' : 'signed-out' });
+  capabilitiesPromise = null;
+  useAuthStore.setState({
+    user: null,
+    status: shouldInitAtStartup() ? 'unknown' : 'signed-out',
+    resetToken: null,
+    googleEnabled: true,
+    turnstileSiteKey: TURNSTILE_SITE_KEY,
+  });
 }

@@ -1,6 +1,6 @@
 // Decides what the app opens with. Imported once from main.tsx, before the first render. Exports nothing on purpose:
 // importing this module runs the start-up code below.
-import { shouldInitAtStartup } from '../cloud/supabase';
+import { shouldInitAtStartup } from '../cloud/auth';
 import { projectFromHash } from '../model/urlState';
 import { PROJECT_BACKUP_KEY } from './storageKeys';
 import { useAuthStore } from './useAuthStore';

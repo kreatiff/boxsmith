@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import { TURNSTILE_SITE_KEY } from '../../cloud/supabase';
+import { useAuthStore } from '../../store/useAuthStore';
 
 type TurnstileApi = {
   render: (el: HTMLElement, opts: Record<string, unknown>) => string;
@@ -46,19 +46,20 @@ export function TurnstileWidget({
   resetKey: number;
   onToken: (token: string | null) => void;
 }) {
+  const siteKey = useAuthStore((s) => s.turnstileSiteKey);
   const containerRef = useRef<HTMLDivElement>(null);
   const widgetIdRef = useRef<string | null>(null);
   const onTokenRef = useRef(onToken);
   onTokenRef.current = onToken;
 
   useEffect(() => {
-    if (!TURNSTILE_SITE_KEY) return;
+    if (!siteKey) return;
     let cancelled = false;
     void loadTurnstile().then((api) => {
       if (cancelled || !api || !containerRef.current) return;
       const theme = document.documentElement.style.colorScheme === 'light' ? 'light' : 'dark';
       widgetIdRef.current = api.render(containerRef.current, {
-        sitekey: TURNSTILE_SITE_KEY,
+        sitekey: siteKey,
         action,
         theme,
         callback: (token: string) => onTokenRef.current(token),
@@ -73,7 +74,7 @@ export function TurnstileWidget({
       }
       widgetIdRef.current = null;
     };
-  }, [action]);
+  }, [action, siteKey]);
 
   useEffect(() => {
     if (resetKey === 0) return;
@@ -83,6 +84,6 @@ export function TurnstileWidget({
     }
   }, [resetKey]);
 
-  if (!TURNSTILE_SITE_KEY) return null;
+  if (!siteKey) return null;
   return <div className="auth-turnstile" ref={containerRef} />;
 }

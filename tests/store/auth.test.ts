@@ -1,66 +1,38 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AuthChangeEvent, Session, User } from '@supabase/supabase-js';
+import type { AuthUser } from '../../src/cloud/auth';
 
-type AuthListener = (event: AuthChangeEvent, session: Session | null) => void;
-
-const mockFn = () => vi.fn<(...args: unknown[]) => Promise<{ error: null }>>(async () => ({ error: null }));
-
-const mockState = {
-  listeners: new Set<AuthListener>(),
-  session: null as Session | null,
-  getSessionError: null as { message: string } | null,
-  signInWithOAuth: mockFn(),
-  signInWithOtp: mockFn(),
-  signUp: mockFn(),
-  signInWithPassword: mockFn(),
-  resend: mockFn(),
-  resetPasswordForEmail: mockFn(),
-  updateUser: mockFn(),
-  signOut: mockFn(),
-};
-
-const fakeClient = {
-  auth: {
-    onAuthStateChange: (cb: AuthListener) => {
-      mockState.listeners.add(cb);
-      return {
-        data: {
-          subscription: {
-            unsubscribe: () => mockState.listeners.delete(cb),
-          },
-        },
-      };
-    },
-    getSession: async () => ({
-      data: { session: mockState.session },
-      error: mockState.getSessionError,
-    }),
-    signInWithOAuth: (...args: unknown[]) => mockState.signInWithOAuth(...args),
-    signInWithOtp: (...args: unknown[]) => mockState.signInWithOtp(...args),
-    signUp: (...args: unknown[]) => mockState.signUp(...args),
-    signInWithPassword: (...args: unknown[]) => mockState.signInWithPassword(...args),
-    resend: (...args: unknown[]) => mockState.resend(...args),
-    resetPasswordForEmail: (...args: unknown[]) => mockState.resetPasswordForEmail(...args),
-    updateUser: (...args: unknown[]) => mockState.updateUser(...args),
-    signOut: () => mockState.signOut(),
-  },
-};
-
-vi.mock('../../src/cloud/supabase', () => ({
-  CLOUD_ENABLED: true,
-  TURNSTILE_SITE_KEY: null,
-  supabase: vi.fn(async () => fakeClient),
+const mockApi = vi.hoisted(() => ({
+  getSession: vi.fn(async () => ({ ok: true as const, data: null as { session: unknown; user: AuthUser } | null })),
+  getCapabilities: vi.fn(async () => ({
+    ok: true as const,
+    data: { enabled: true, google: false, turnstileSiteKey: 'ts-live' },
+  })),
+  signInWithEmail: vi.fn(async () => ({ ok: true as const, data: { user: { id: 'u1', email: 'maker@example.test' } } })),
+  signUpWithEmail: vi.fn(async () => ({ ok: true as const, data: { user: { id: 'u1', email: 'maker@example.test' } } })),
+  signInWithMagicLink: vi.fn(async () => ({ ok: true as const, data: { status: true } })),
+  signInWithGoogle: vi.fn(async () => ({ ok: true as const, data: { url: 'https://accounts.google.com/o/oauth2/v2/auth', redirect: true } })),
+  sendVerificationEmail: vi.fn(async () => ({ ok: true as const, data: { status: true } })),
+  requestPasswordReset: vi.fn(async () => ({ ok: true as const, data: { status: true } })),
+  resetPassword: vi.fn(async () => ({ ok: true as const, data: { status: true } })),
+  changePassword: vi.fn(async () => ({ ok: true as const, data: {} })),
+  signOut: vi.fn(async () => ({ ok: true as const, data: { success: true } })),
+  setAuthHint: vi.fn(),
   shouldInitAtStartup: vi.fn(() => false),
 }));
 
-import { mapAuthError, resetAuthStoreForTests, stripAuthCodeFromUrl, useAuthStore } from '../../src/store/useAuthStore';
+vi.mock('../../src/cloud/auth', () => ({
+  CLOUD_ENABLED: true,
+  TURNSTILE_SITE_KEY: null,
+  AUTH_HINT_KEY: 'boxsmith:auth:hint',
+  ...mockApi,
+}));
 
-const fakeUser = { id: 'u1', email: 'maker@example.com' } as User;
-const fakeSession = { user: fakeUser } as Session;
+import { mapAuthError, resetAuthStoreForTests, stripAuthParamsFromUrl, useAuthStore } from '../../src/store/useAuthStore';
 
 function stubBrowserUrl(href: string) {
   const url = new URL(href);
-  const loc = { origin: url.origin, pathname: url.pathname, search: url.search, hash: url.hash };
+  const assign = vi.fn();
+  const loc = { origin: url.origin, pathname: url.pathname, search: url.search, hash: url.hash, assign };
   const replaceState = vi.fn((_s: unknown, _t: string, next: string) => {
     const updated = new URL(next, url.origin);
     loc.pathname = updated.pathname;
@@ -69,14 +41,12 @@ function stubBrowserUrl(href: string) {
   });
   vi.stubGlobal('location', loc);
   vi.stubGlobal('history', { replaceState });
-  return { loc, replaceState };
+  return { loc, replaceState, assign };
 }
 
 beforeEach(() => {
-  mockState.listeners.clear();
-  mockState.session = null;
-  mockState.getSessionError = null;
   vi.clearAllMocks();
+  mockApi.getSession.mockResolvedValue({ ok: true, data: null });
   stubBrowserUrl('https://boxsmith.1pod.top/');
   resetAuthStoreForTests();
 });
@@ -88,66 +58,61 @@ afterEach(() => {
 });
 
 describe('mapAuthError', () => {
-  it('maps Supabase auth codes to plain user messages', () => {
-    expect(mapAuthError({ code: 'invalid_credentials' })).toEqual({
+  it('maps Better Auth error codes to friendly messages', () => {
+    expect(mapAuthError({ code: 'INVALID_EMAIL_OR_PASSWORD' })).toEqual({
       ok: false,
-      code: 'invalid_credentials',
+      code: 'INVALID_EMAIL_OR_PASSWORD',
       message: 'Wrong email or password',
     });
-    expect(mapAuthError({ code: 'email_not_confirmed' })).toEqual({
+    expect(mapAuthError({ code: 'EMAIL_NOT_VERIFIED' })).toEqual({
       ok: false,
-      code: 'email_not_confirmed',
+      code: 'EMAIL_NOT_VERIFIED',
       message: 'Confirm your email first',
       needsConfirmation: true,
     });
-    expect(mapAuthError({ code: 'weak_password' }).message).toContain('10 characters');
-    expect(mapAuthError({ code: 'over_email_send_rate_limit' }).message).toContain('Too many attempts');
-    expect(mapAuthError({ code: 'over_request_rate_limit' }).message).toContain('Too many attempts');
-    expect(mapAuthError({ code: 'user_already_exists' }).message).toContain('already has an account');
-    expect(mapAuthError({ code: 'captcha_failed' }).message).toContain('Security check failed');
-    expect(mapAuthError({ code: 'email_address_not_authorized' }).message).toContain('Email delivery');
-    expect(mapAuthError({ message: 'Custom failure' }).message).toBe('Custom failure');
+    expect(mapAuthError({ code: 'WEAK_PASSWORD' }).message).toContain('10 characters');
+    expect(mapAuthError({ code: 'TOO_MANY_REQUESTS' }).message).toContain('Too many attempts');
+    expect(mapAuthError({ code: 'USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL' }).message).toContain('already has an account');
+    expect(mapAuthError({ code: 'CAPTCHA_VERIFICATION_FAILED' }).message).toContain('Security check failed');
+    expect(mapAuthError({ code: 'TOKEN_EXPIRED' }).message).toContain('reset link has expired');
+    expect(mapAuthError({ code: 'INVALID_PASSWORD' }).message).toBe('Current password is incorrect');
   });
 });
 
-describe('stripAuthCodeFromUrl', () => {
-  it('removes PKCE code and auth errors while preserving other query params and #P= hash', () => {
-    const { loc, replaceState } = stubBrowserUrl('https://boxsmith.1pod.top/app?foo=1&code=abc&error_code=x#P=xyz');
-    stripAuthCodeFromUrl();
-    expect(replaceState).toHaveBeenCalledWith(null, '', '/app?foo=1#P=xyz');
+describe('stripAuthParamsFromUrl', () => {
+  it('removes auth query params while keeping unrelated query params and #P= hash', () => {
+    const { loc, replaceState } = stubBrowserUrl('https://boxsmith.1pod.top/app?foo=1&reset=1&token=abc&auth=1#P=saved');
+    stripAuthParamsFromUrl();
+    expect(replaceState).toHaveBeenCalledWith(null, '', '/app?foo=1#P=saved');
     expect(loc.search).toBe('?foo=1');
-    expect(loc.hash).toBe('#P=xyz');
+    expect(loc.hash).toBe('#P=saved');
   });
 });
 
 describe('shouldInitAtStartup', () => {
-  it('detects ?code= and Supabase auth tokens without throwing on blocked storage', async () => {
+  it('detects auth hint and redirect params safely without throwing on blocked storage', async () => {
     vi.resetModules();
-    vi.doUnmock('../../src/cloud/supabase');
-    vi.stubEnv('VITE_SUPABASE_URL', 'https://example.supabase.co');
-    vi.stubEnv('VITE_SUPABASE_PUBLISHABLE_KEY', 'sb_publishable_test');
+    vi.doUnmock('../../src/cloud/auth');
+    vi.stubEnv('VITE_CLOUD_ENABLED', 'true');
 
     const map = new Map<string, string>();
     vi.stubGlobal('localStorage', {
-      get length() {
-        return map.size;
-      },
-      key: (i: number) => Array.from(map.keys())[i] ?? null,
+      getItem: (k: string) => map.get(k) ?? null,
     });
 
     stubBrowserUrl('https://boxsmith.1pod.top/');
-    const { shouldInitAtStartup } = await import('../../src/cloud/supabase');
+    const { AUTH_HINT_KEY, shouldInitAtStartup } = await import('../../src/cloud/auth');
     expect(shouldInitAtStartup()).toBe(false);
 
-    stubBrowserUrl('https://boxsmith.1pod.top/?code=pkce-123');
+    stubBrowserUrl('https://boxsmith.1pod.top/?reset=1&token=t1');
     expect(shouldInitAtStartup()).toBe(true);
 
     stubBrowserUrl('https://boxsmith.1pod.top/');
-    map.set('sb-abc-auth-token', '{}');
+    map.set(AUTH_HINT_KEY, '1');
     expect(shouldInitAtStartup()).toBe(true);
 
     vi.stubGlobal('localStorage', {
-      get length(): number {
+      getItem: () => {
         throw new Error('blocked');
       },
     });
@@ -156,68 +121,83 @@ describe('shouldInitAtStartup', () => {
 });
 
 describe('useAuthStore', () => {
-  it('initializes from session, handles PASSWORD_RECOVERY, and strips ?code=', async () => {
-    const { loc } = stubBrowserUrl('https://boxsmith.1pod.top/?code=pkce-xyz#P=saved');
-    mockState.session = fakeSession;
+  it('restores session on init and handles password recovery token URLs', async () => {
+    const user: AuthUser = { id: 'u1', email: 'maker@example.test', name: 'Maker' };
+    mockApi.getSession.mockResolvedValueOnce({ ok: true, data: { session: {}, user } });
     await useAuthStore.getState().init();
     expect(useAuthStore.getState().status).toBe('signed-in');
-    expect(useAuthStore.getState().user).toEqual(fakeUser);
-    expect(loc.search).toBe('');
-    expect(loc.hash).toBe('#P=saved');
-
-    for (const cb of mockState.listeners) cb('PASSWORD_RECOVERY', fakeSession);
-    expect(useAuthStore.getState().status).toBe('recovering');
-
-    const res = await useAuthStore.getState().setNewPassword('strongpass123');
-    expect(res).toEqual({ ok: true });
-    expect(mockState.updateUser).toHaveBeenCalledWith({ password: 'strongpass123' });
-    expect(useAuthStore.getState().status).toBe('signed-in');
+    expect(useAuthStore.getState().user).toEqual(user);
+    expect(mockApi.setAuthHint).toHaveBeenCalledWith(true);
 
     await useAuthStore.getState().signOut();
     expect(useAuthStore.getState().status).toBe('signed-out');
-    expect(useAuthStore.getState().user).toBeNull();
+    expect(mockApi.setAuthHint).toHaveBeenCalledWith(false);
+
+    resetAuthStoreForTests();
+    const { loc } = stubBrowserUrl('https://boxsmith.1pod.top/?reset=1&token=tok-999#P=abc');
+    await useAuthStore.getState().init();
+    expect(useAuthStore.getState().status).toBe('recovering');
+    expect(useAuthStore.getState().resetToken).toBe('tok-999');
+    expect(loc.search).toBe('');
+    expect(loc.hash).toBe('#P=abc');
+
+    const res = await useAuthStore.getState().resetPasswordWithToken('Boxsmith1234');
+    expect(res).toEqual({ ok: true });
+    expect(mockApi.resetPassword).toHaveBeenCalledWith('Boxsmith1234', 'tok-999');
+    expect(useAuthStore.getState().status).toBe('signed-out');
   });
 
-  it('forwards captcha tokens, redirect URLs, and maps errors on auth actions', async () => {
-    mockState.signInWithPassword.mockResolvedValueOnce({ error: { code: 'invalid_credentials' } as never });
-    const bad = await useAuthStore.getState().signInWithPassword('a@b.com', 'wrong', 'cap-1');
-    expect(bad).toEqual({ ok: false, code: 'invalid_credentials', message: 'Wrong email or password' });
-    expect(mockState.signInWithPassword).toHaveBeenCalledWith({
-      email: 'a@b.com',
-      password: 'wrong',
-      options: { captchaToken: 'cap-1' },
-    });
+  it('forwards captcha tokens, updates capabilities, and handles sign-in / sign-up / password change', async () => {
+    const { assign } = stubBrowserUrl('https://boxsmith.1pod.top/');
+
+    await useAuthStore.getState().loadCapabilities();
+    expect(useAuthStore.getState().googleEnabled).toBe(false);
+    expect(useAuthStore.getState().turnstileSiteKey).toBe('ts-live');
+
+    mockApi.signInWithEmail.mockResolvedValueOnce({ ok: false, status: 401, code: 'INVALID_EMAIL_OR_PASSWORD' } as never);
+    const bad = await useAuthStore.getState().signInWithPassword('maker@example.test', 'wrong', 'cap-1');
+    expect(bad).toEqual({ ok: false, code: 'INVALID_EMAIL_OR_PASSWORD', message: 'Wrong email or password' });
+    expect(mockApi.signInWithEmail).toHaveBeenCalledWith(
+      'maker@example.test',
+      'wrong',
+      'https://boxsmith.1pod.top/?auth=1',
+      'cap-1',
+    );
 
     await useAuthStore.getState().signInWithGoogle();
-    expect(mockState.signInWithOAuth).toHaveBeenCalledWith({
-      provider: 'google',
-      options: { redirectTo: 'https://boxsmith.1pod.top/' },
-    });
+    expect(assign).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/v2/auth');
 
-    await useAuthStore.getState().sendMagicLink('a@b.com', 'cap-2');
-    expect(mockState.signInWithOtp).toHaveBeenCalledWith({
-      email: 'a@b.com',
-      options: { emailRedirectTo: 'https://boxsmith.1pod.top/', captchaToken: 'cap-2' },
-    });
+    await useAuthStore.getState().sendMagicLink('maker@example.test', 'cap-2');
+    expect(mockApi.signInWithMagicLink).toHaveBeenCalledWith(
+      'maker@example.test',
+      'https://boxsmith.1pod.top/?auth=1',
+      'cap-2',
+    );
 
-    await useAuthStore.getState().signUp('a@b.com', 'abc1234567', 'cap-3');
-    expect(mockState.signUp).toHaveBeenCalledWith({
-      email: 'a@b.com',
-      password: 'abc1234567',
-      options: { emailRedirectTo: 'https://boxsmith.1pod.top/', captchaToken: 'cap-3' },
-    });
+    await useAuthStore.getState().signUp('maker@example.test', 'Boxsmith1234', 'cap-3');
+    expect(mockApi.signUpWithEmail).toHaveBeenCalledWith(
+      'maker@example.test',
+      'Boxsmith1234',
+      'maker',
+      'https://boxsmith.1pod.top/?auth=1',
+      'cap-3',
+    );
 
-    await useAuthStore.getState().resendConfirmation('a@b.com', 'cap-4');
-    expect(mockState.resend).toHaveBeenCalledWith({
-      type: 'signup',
-      email: 'a@b.com',
-      options: { emailRedirectTo: 'https://boxsmith.1pod.top/', captchaToken: 'cap-4' },
-    });
+    await useAuthStore.getState().resendConfirmation('maker@example.test', 'cap-4');
+    expect(mockApi.sendVerificationEmail).toHaveBeenCalledWith(
+      'maker@example.test',
+      'https://boxsmith.1pod.top/?auth=1',
+      'cap-4',
+    );
 
-    await useAuthStore.getState().sendPasswordReset('a@b.com', 'cap-5');
-    expect(mockState.resetPasswordForEmail).toHaveBeenCalledWith('a@b.com', {
-      redirectTo: 'https://boxsmith.1pod.top/',
-      captchaToken: 'cap-5',
-    });
+    await useAuthStore.getState().sendPasswordReset('maker@example.test', 'cap-5');
+    expect(mockApi.requestPasswordReset).toHaveBeenCalledWith(
+      'maker@example.test',
+      'https://boxsmith.1pod.top/?reset=1',
+      'cap-5',
+    );
+
+    await useAuthStore.getState().changePassword('Boxsmith1234', 'Boxsmith5678');
+    expect(mockApi.changePassword).toHaveBeenCalledWith('Boxsmith1234', 'Boxsmith5678');
   });
 });
