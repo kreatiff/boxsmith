@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_PARAMS } from '../../src/model/schema';
 import { PROJECT_FORMAT, projectFromParams, type Project } from '../../src/model/project';
 import { encodeProject } from '../../src/model/urlState';
-import { PROJECT_AUTOSAVE_KEY } from '../../src/store/storageKeys';
+import { HELD_PROJECT_KEY, PROJECT_AUTOSAVE_KEY } from '../../src/store/storageKeys';
 
 vi.mock('../../src/worker/client', () => ({ geometryWorker: () => ({ build: async () => { throw new Error('no worker in tests'); } }) }));
 
@@ -18,10 +18,12 @@ const B = '5d4c3b2a-1f0e-4d9c-8b7a-6e5f4d3c2b1a';
 const keyA = `boxsmith:project:${A}`;
 const keyB = `boxsmith:project:${B}`;
 const user = { id: 'u1', email: 'maker@example.test' };
+/** Another account signed in on the same browser. */
+const otherUser = { id: 'u2', email: 'other@example.test' };
 
 const named = (name: string, width: number): Project => ({ ...projectFromParams({ ...DEFAULT_PARAMS, width }), name });
 const cloudA = named('Cloud A', 81);
-const link = (id: string, revision: number) => ({ id, revision, savedAt: '2026-12-09T00:00:00.000Z' });
+const link = (id: string, revision: number, ownerId = user.id) => ({ id, revision, savedAt: '2026-12-09T00:00:00.000Z', ownerId });
 
 const mem = new Map<string, string>();
 const memStorage = (m: Map<string, string>) => ({
@@ -37,11 +39,11 @@ const stored = (key: string) => (mem.has(key) ? JSON.parse(mem.get(key)!).state 
 const copy = (key: string, state: unknown) => mem.set(key, JSON.stringify({ state, version: 0 }));
 
 /** Who the server thinks is signed in. */
-let session: typeof user | null;
+let session: { id: string; email: string } | null;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
   if (url === '/api/auth/get-session') return json(session ? { session: {}, user: session } : null);
-  if (url === '/api/auth/sign-in/email') return json({ user });
+  if (url === '/api/auth/sign-in/email') return json({ user: session ?? user });
   if (url === '/api/auth/sign-out') return json({ success: true });
   return json({ code: 'NOT_FOUND', message: 'Not found' }, 404);
 });
@@ -73,9 +75,34 @@ async function open(path: string) {
   const { useBoxStore } = await import('../../src/store/useBoxStore');
   const { useAuthStore } = await import('../../src/store/useAuthStore');
   const sync = await import('../../src/cloud/sync');
+  const { navigate } = await import('../../src/router');
   await import('../../src/store/bootstrap');
   const settled = () => vi.waitFor(() => expect(useAuthStore.getState().status).not.toBe('unknown'));
-  return { loc, ...projects, useBoxStore, useAuthStore, ...sync, settled };
+  return { loc, ...projects, useBoxStore, useAuthStore, ...sync, navigate, settled };
+}
+
+/** Holds the session check at page load until `answer` is called, so a test can watch everything before it. */
+function holdSessionCheck() {
+  let answer!: (signedIn: { id: string; email: string } | null) => void;
+  fetchMock.mockImplementationOnce(
+    () => new Promise<Response>((done) => (answer = (u) => done(json(u ? { session: {}, user: u } : null)))),
+  );
+  return (u: { id: string; email: string } | null) => answer(u);
+}
+
+/** Every project name the store holds from now on, and every sync status. */
+function watch(app: Awaited<ReturnType<typeof open>>) {
+  const names: string[] = [app.useProjectStore.getState().project.name];
+  const statuses: (string | undefined)[] = [app.useSyncStore.getState().status?.kind];
+  app.useProjectStore.subscribe((s) => names.push(s.project.name));
+  app.useSyncStore.subscribe((s) => statuses.push(s.status?.kind));
+  return { names, statuses };
+}
+
+/** Hides the page, which saves at once. */
+function hidePage() {
+  Object.assign(document, { visibilityState: 'hidden' });
+  document.dispatchEvent(new Event('visibilitychange'));
 }
 
 beforeEach(() => {
@@ -298,5 +325,152 @@ describe('signing out', () => {
     expect(mem.has(keyB)).toBe(false);
     expect(stored(PROJECT_AUTOSAVE_KEY).project.name).toBe('Local');
     expect(app.useSyncStore.getState()).toMatchObject({ status: null, signIn: null });
+  });
+});
+
+describe('whose copy it is', () => {
+  const mine = named('Mine', 66);
+  const theirs = named('Theirs', 44);
+
+  it('keeps the editor covered, and the copy unseen, until auth says who is signed in', async () => {
+    copy(keyA, { project: mine, activeId: mine.boxes[0].id, cloud: link(A, 3), dirty: false });
+    const answer = holdSessionCheck();
+    const app = await open(`/p/${A}`);
+    expect(app.useAuthStore.getState().status).toBe('unknown');
+    expect(app.useSyncStore.getState().gate).toEqual({ kind: 'loading' });
+    expect(app.projectKey()).toBe(HELD_PROJECT_KEY);
+    expect(app.useProjectStore.getState().project.name).toBe('Untitled project');
+    expect(repo.loadProject).not.toHaveBeenCalled();
+    answer(user);
+    // Its owner: the copy shows at once, while the cloud version loads.
+    await vi.waitFor(() => expect(app.useProjectStore.getState().project).toEqual(mine));
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
+    expect(app.useSyncStore.getState().gate).toBeNull();
+  });
+
+  it('never shows another account’s copy, or offers to save it, and removes it', async () => {
+    copy(keyA, { project: theirs, activeId: theirs.boxes[0].id, cloud: link(A, 3, 'u-them'), dirty: true });
+    repo.loadProject.mockResolvedValue(null); // not in this account
+    const answer = holdSessionCheck();
+    const app = await open(`/p/${A}`);
+    const seen = watch(app);
+    answer(user);
+    await vi.waitFor(() => expect(app.loc.pathname).toBe('/'));
+    expect(seen.names).not.toContain('Theirs');
+    expect(seen.statuses).not.toContain('missing');
+    expect(mem.has(keyA)).toBe(false);
+    expect(app.useProjectStore.getState().notice).toContain('not in your account');
+    await app.saveMineAsCopy();
+    expect(repo.createProject).not.toHaveBeenCalled();
+    expect(repo.saveProject).not.toHaveBeenCalled();
+  });
+
+  it('never shows a copy when nobody is signed in, and removes it', async () => {
+    copy(keyA, { project: mine, activeId: mine.boxes[0].id, cloud: link(A, 3), dirty: true });
+    const answer = holdSessionCheck();
+    const app = await open(`/p/${A}`);
+    const seen = watch(app);
+    answer(null);
+    await vi.waitFor(() => expect(app.loc.pathname).toBe('/'));
+    expect(seen.names).not.toContain('Mine');
+    expect(mem.has(keyA)).toBe(false);
+    expect(app.useSyncStore.getState().signIn).toEqual({ message: 'Sign in to open this project' });
+    expect(repo.loadProject).not.toHaveBeenCalled();
+  });
+
+  it('never shows a copy without an owner (from before owners were recorded): the cloud version opens', async () => {
+    const { ownerId: _, ...unowned } = link(A, 3);
+    copy(keyA, { project: mine, activeId: mine.boxes[0].id, cloud: unowned, dirty: true });
+    const answer = holdSessionCheck();
+    const app = await open(`/p/${A}`);
+    const seen = watch(app);
+    answer(user);
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
+    expect(seen.names).not.toContain('Mine');
+    expect(app.useProjectStore.getState()).toMatchObject({ project: cloudA, cloud: { id: A, revision: 3, ownerId: user.id }, dirty: false });
+    expect(repo.saveProject).not.toHaveBeenCalled();
+  });
+
+  it('signing in removes the copies of every other account, and those without an owner', async () => {
+    session = null;
+    const C = '0b6f1f9e-3c1a-4c6e-9d36-1b2f8a1e7c03';
+    copy(keyA, { project: theirs, activeId: theirs.boxes[0].id, cloud: link(A, 3, 'u-them'), dirty: true });
+    copy(keyB, { project: mine, activeId: mine.boxes[0].id, cloud: link(B, 1), dirty: true });
+    const { ownerId: _, ...unowned } = link(C, 2);
+    copy(`boxsmith:project:${C}`, { project: mine, activeId: mine.boxes[0].id, cloud: unowned, dirty: false });
+    const app = await open('/');
+    session = user;
+    await app.useAuthStore.getState().signInWithPassword(user.email, 'Boxsmith1234');
+    expect(mem.has(keyA)).toBe(false);
+    expect(mem.has(`boxsmith:project:${C}`)).toBe(false);
+    expect(stored(keyB)).toMatchObject({ project: mine, dirty: true });
+  });
+});
+
+describe('when the session runs out', () => {
+  const other = named('Other', 50);
+
+  /** Signed in at /p/<A> with another project's unsaved copy on this device, then a save answers 401. */
+  async function sessionRunsOut() {
+    copy(keyA, { project: cloudA, activeId: cloudA.boxes[0].id, cloud: link(A, 3), dirty: false });
+    copy(keyB, { project: other, activeId: other.boxes[0].id, cloud: link(B, 1), dirty: true });
+    repo.loadProject.mockImplementation(async (id: string) => (id === A ? { project: cloudA, revision: 3, shareId: null } : null));
+    const app = await open(`/p/${A}`);
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
+    repo.saveProject.mockResolvedValue({ ok: false, reason: 'error', status: 401, code: 'UNAUTHORIZED', message: 'Sign in' });
+    app.useProjectStore.getState().setName('Edited');
+    hidePage();
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'signed-out' }));
+    return app;
+  }
+
+  it('keeps only the unsaved changes on screen, for their owner, and removes every other copy', async () => {
+    const app = await sessionRunsOut();
+    expect(app.useAuthStore.getState().status).toBe('signed-out');
+    expect(app.loc.pathname).toBe(`/p/${A}`);
+    expect(app.useProjectStore.getState().project.name).toBe('Edited');
+    expect(stored(keyA)).toMatchObject({ project: { name: 'Edited' }, dirty: true });
+    expect(mem.has(keyB)).toBe(false);
+  });
+
+  it('saves those changes once their owner signs back in', async () => {
+    const app = await sessionRunsOut();
+    repo.saveProject.mockResolvedValue({ ok: true, revision: 4 });
+    app.signInAgain();
+    await app.useAuthStore.getState().signInWithPassword(user.email, 'Boxsmith1234');
+    await vi.waitFor(() => expect(repo.saveProject).toHaveBeenLastCalledWith(A, expect.objectContaining({ name: 'Edited' }), 3));
+    await vi.waitFor(() => expect(app.useSyncStore.getState().status).toEqual({ kind: 'saved' }));
+    expect(app.loc.pathname).toBe(`/p/${A}`);
+    expect(stored(keyA)).toMatchObject({ cloud: { revision: 4, ownerId: user.id }, dirty: false });
+  });
+
+  it('removes those changes, unseen and never offered as a copy, when another account signs in', async () => {
+    const app = await sessionRunsOut();
+    const seen = watch(app);
+    const saves = repo.saveProject.mock.calls.length;
+    repo.loadProject.mockResolvedValue(null); // projects are owner-scoped: not this account's
+    session = otherUser;
+    app.signInAgain();
+    await app.useAuthStore.getState().signInWithPassword(otherUser.email, 'Boxsmith1234');
+    await vi.waitFor(() => expect(app.loc.pathname).toBe('/'));
+    expect(mem.has(keyA)).toBe(false);
+    expect(seen.names.filter((n) => n === 'Edited')).toEqual(['Edited']); // only what was on screen when it started
+    expect(app.useProjectStore.getState().project.name).not.toBe('Edited');
+    expect(seen.statuses).not.toContain('missing');
+    expect(repo.createProject).not.toHaveBeenCalled();
+    expect(repo.saveProject).toHaveBeenCalledTimes(saves);
+  });
+
+  it('a 401 while loading, with no unsaved changes: the copy goes, and the page asks to sign in', async () => {
+    copy(keyA, { project: cloudA, activeId: cloudA.boxes[0].id, cloud: link(A, 3), dirty: false });
+    repo.loadProject.mockImplementation(async () => {
+      const { CloudError } = await import('../../src/cloud/projects');
+      throw new CloudError(401, 'UNAUTHORIZED', 'Sign in to use cloud projects');
+    });
+    const app = await open(`/p/${A}`);
+    await vi.waitFor(() => expect(app.loc.pathname).toBe('/'));
+    expect(app.useAuthStore.getState().status).toBe('signed-out');
+    expect(mem.has(keyA)).toBe(false);
+    expect(app.useSyncStore.getState().signIn).toEqual({ message: 'Sign in to open this project' });
   });
 });

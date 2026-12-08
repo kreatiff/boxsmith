@@ -2,16 +2,20 @@ import { create } from 'zustand';
 import { PROJECT_NAME_MAX, cutName, isBlankProject, projectFromParams, type Project } from '../model/project';
 import { DEFAULT_PARAMS } from '../model/schema';
 import { currentRoute, navigate, onRouteChange, routePath } from '../router';
-import { PROJECT_AUTOSAVE_KEY, cloudIdFromKey } from '../store/storageKeys';
+import { PROJECT_AUTOSAVE_KEY, cloudProjectKey } from '../store/storageKeys';
 import { setAuthReturnPath, setBeforeSignOut, useAuthStore, type AuthStatus } from '../store/useAuthStore';
 import { useBoxStore } from '../store/useBoxStore';
 import {
   autosaveFailed,
+  dropCloudCopies,
   forgetCloudCopy,
+  listCloudCopies,
   projectKey,
+  readCloudCopy,
   rebaseCloudCopy,
   recordCloudSave,
   seedCloudCopy,
+  showCloudCopy,
   useProjectStore,
   type CloudLink,
 } from '../store/useProjectStore';
@@ -21,12 +25,16 @@ import { CloudError, createProject, loadProject, saveProject } from './projects'
 /**
  * Keeps the project at `/p/<id>` and the cloud in step; started once from bootstrap when cloud saving is on.
  *
- * - Opening `/p/<id>` waits for auth. Signed out: back to `/`, with the sign-in dialog, and back here after signing in.
- *   Signed in: the device copy shows at once (if there is one) while the cloud version loads. A clean copy takes the
- *   cloud version when it differs; a copy with unsaved changes over an older revision is a conflict.
+ * - Every device copy records the account it belongs to, and only that account ever sees it. Opening `/p/<id>` covers
+ *   the editor until auth says who is signed in. Signed out: the copy goes, and the page goes back to `/` with the
+ *   sign-in dialog, returning after signing in. Signed in: a copy of another account's goes unseen; the user's own
+ *   shows at once while the cloud version loads. A clean copy takes the cloud version when it differs; a copy with
+ *   unsaved changes over an older revision is a conflict.
  * - Then ./autosave saves edits. Its statuses, conflicts and failures land in useSyncStore for the UI.
  * - Save to account (button, or the prompt after signing in with local work) moves the local project into the account.
- * - Signing out asks first if changes are not in the cloud yet, then removes every device copy of a cloud project.
+ * - Signing in removes the copies of every other account. A session that runs out (a 401) keeps only the unsaved
+ *   changes on screen, for their owner to sign back in and save. Signing out asks first if changes are not in the
+ *   cloud yet, then removes every copy.
  */
 
 export type SyncStatus = AutosaveStatus | { kind: 'loading' };
@@ -34,7 +42,7 @@ export type SyncStatus = AutosaveStatus | { kind: 'loading' };
 type SyncState = {
   /** Cloud save status of the project shown; null on the local project. */
   status: SyncStatus | null;
-  /** The editor is covered: a cloud project with no device copy is loading, or could not be loaded. */
+  /** The editor is covered: a cloud project is waiting for auth or loading with no copy to show, or failed to load. */
   gate: { kind: 'loading' } | { kind: 'failed'; message: string; retry: boolean } | null;
   /** Both this copy and the cloud changed. `revision`: the cloud's, when known. `open`: the dialog shows. */
   conflict: { revision?: number; open: boolean } | null;
@@ -67,7 +75,8 @@ export function decideOnLoad(copy: CloudLink | null, dirty: boolean, cloudRevisi
   return cloudRevision === copy.revision ? 'keep' : 'conflict';
 }
 
-type Active = { id: string; engine: Autosave | null; stopWatching: () => void; expired: boolean };
+/** `ownerId`: the user it was opened for. `expired`: their session ran out with unsaved changes on screen. */
+type Active = { id: string; ownerId: string; engine: Autosave | null; stopWatching: () => void; expired: boolean };
 
 /** The cloud project being kept in step, if any. */
 let active: Active | null = null;
@@ -78,6 +87,8 @@ let loadRetry: { timer: ReturnType<typeof setTimeout>; stop: () => void } | null
 let returnTo: string | null = null;
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const signedInUser = () => useAuthStore.getState().user?.id ?? null;
+const showing = (id: string) => projectKey() === cloudProjectKey(id);
 
 function listen(target: EventTarget, type: string, fn: () => void): () => void {
   target.addEventListener(type, fn);
@@ -133,33 +144,36 @@ function reconcile() {
     return;
   }
   if (active && active.id !== route.id) leaveCloud();
-  const auth = useAuthStore.getState().status;
+  const { status: auth, user } = useAuthStore.getState();
   if (auth === 'unknown' || auth === 'recovering') {
-    // Wait for auth; show the device copy meanwhile, if there is one.
-    const cached = useProjectStore.getState().cloud !== null;
-    useSyncStore.setState({ status: { kind: 'loading' }, gate: cached ? null : { kind: 'loading' } });
+    // Nothing of a cloud project shows before it is known whose it is (the store holds a stand-in meanwhile).
+    useSyncStore.setState({ status: { kind: 'loading' }, gate: { kind: 'loading' } });
     return;
   }
-  if (auth === 'signed-out') {
-    // The session ran out while editing: stay, the status line offers to sign in. Otherwise this page needs an account.
+  if (auth === 'signed-out' || !user) {
+    // The owner's session ran out with unsaved changes on screen: stay, the status line offers to sign in.
     if (active?.expired) return;
     leaveCloud();
+    // With nobody signed in, no copy here can be shown to its owner: it goes. This page needs an account.
+    dropCloudCopies((c) => c.id === route.id);
     askToSignIn(routePath(route), 'Sign in to open this project');
     navigate('/', { replace: true });
     return;
   }
-  // Signed in. Back from a session that ran out: load again, since the cloud may have moved on meanwhile.
-  if (active?.id === route.id && !active.expired) return;
-  void openCloud(route.id);
+  if (active?.id === route.id && active.ownerId === user.id && !active.expired) return;
+  void openCloud(route.id, user.id);
 }
 
-async function openCloud(id: string, attempt = 0) {
+async function openCloud(id: string, ownerId: string, attempt = 0) {
   const seq = ++loadSeq;
   stopLoadRetry();
   if (active) stopEngine(active);
-  const a: Active = { id, engine: null, stopWatching: () => {}, expired: false };
+  // Only its owner ever sees a copy: one of another account's, or from before owners were recorded, goes unseen.
+  dropCloudCopies((c) => c.id === id && c.ownerId !== ownerId);
+  const cached = readCloudCopy(id) !== null;
+  if (cached) showCloudCopy(id);
+  const a: Active = { id, ownerId, engine: null, stopWatching: () => {}, expired: false };
   active = a;
-  const cached = useProjectStore.getState().cloud !== null;
   useSyncStore.setState({ status: { kind: 'loading' }, gate: cached ? null : { kind: 'loading' }, conflict: null });
 
   let remote: Awaited<ReturnType<typeof loadProject>>;
@@ -174,9 +188,10 @@ async function openCloud(id: string, attempt = 0) {
     onMissing(a);
     return;
   }
+  showCloudCopy(id);
   const { cloud, dirty } = useProjectStore.getState();
   const decision = decideOnLoad(cloud, dirty, remote.revision);
-  if (decision === 'take-cloud') useProjectStore.getState().showCloudVersion(id, remote.project, remote.revision);
+  if (decision === 'take-cloud') useProjectStore.getState().showCloudVersion(id, remote.project, remote.revision, ownerId);
   useSyncStore.setState({ gate: null });
   if (decision === 'conflict') showConflict(remote.revision);
   else startEngine(a);
@@ -184,12 +199,9 @@ async function openCloud(id: string, attempt = 0) {
 
 function onLoadFailed(a: Active, e: unknown, attempt: number) {
   const err = e instanceof CloudError ? e : null;
-  const cached = useProjectStore.getState().cloud !== null;
   if (err?.status === 401) {
-    // Signed out on the server. With a copy here, stay and offer to sign in; without one, this page needs an account.
-    a.expired = cached;
     useSyncStore.setState({ status: { kind: 'signed-out' }, gate: null });
-    useAuthStore.getState().sessionEnded();
+    sessionRanOut(a);
     return;
   }
   if (err?.code === 'NEWER_FORMAT' || err?.code === 'INVALID_PROJECT') {
@@ -198,6 +210,7 @@ function onLoadFailed(a: Active, e: unknown, attempt: number) {
     return;
   }
   // Offline or a server error: keep showing the copy (edits are kept on this device) and try again.
+  const cached = showing(a.id);
   const offline = err?.offline === true;
   const retryInMs = retryDelay(attempt);
   useSyncStore.setState({
@@ -211,22 +224,33 @@ function onLoadFailed(a: Active, e: unknown, attempt: number) {
         },
   });
   const again = () => {
-    if (active === a) void openCloud(a.id, attempt + 1);
+    if (active === a) void openCloud(a.id, a.ownerId, attempt + 1);
   };
   loadRetry = { timer: setTimeout(again, retryInMs), stop: listen(window, 'online', again) };
+}
+
+/**
+ * The server answered 401: the owner's session has ended. Unsaved changes on screen stay, so they can sign back in
+ * and save them; every other copy goes now. Without such changes, this is the signed-out page (see reconcile).
+ */
+function sessionRanOut(a: Active) {
+  a.expired = active === a && showing(a.id) && useProjectStore.getState().dirty;
+  dropCloudCopies((c) => !(a.expired && c.id === a.id));
+  useAuthStore.getState().sessionEnded();
 }
 
 /** Load again now (the gate's "Try again"). */
 export function retryLoad() {
   const route = currentRoute();
-  if (route.kind === 'cloud' && active?.id === route.id) void openCloud(route.id);
+  if (route.kind === 'cloud' && active?.id === route.id) void openCloud(route.id, active.ownerId);
 }
 
 /** The project is not in the account (deleted, or another account's). */
 function onMissing(a: Active) {
   const { cloud, dirty } = useProjectStore.getState();
-  if (cloud && dirty) {
-    // Unsaved work: keep it here and offer to save it as a new project.
+  // Only the copy's owner, signed in, may keep unsaved changes and save them as a new project.
+  const mine = showing(a.id) && cloud?.id === a.id && cloud.ownerId === a.ownerId && signedInUser() === a.ownerId;
+  if (mine && dirty) {
     useSyncStore.setState({ status: { kind: 'missing' }, gate: null });
     return;
   }
@@ -245,21 +269,21 @@ function startEngine(a: Active) {
   const id = a.id;
   const engine = createAutosave({
     save: async () => {
-      const { project, cloud } = useProjectStore.getState();
-      if (active !== a || cloud?.id !== id) return { ok: false, reason: 'error', message: 'This project is no longer open' };
-      const base = cloud.revision;
-      const r = await saveProject(id, project, base);
-      if (r.ok) recordCloudSave(id, base, r.revision, project);
+      // The copy as it is now, saved only for its owner.
+      const copy = readCloudCopy(id);
+      if (!copy || copy.cloud.ownerId !== signedInUser()) return { ok: false, reason: 'error', status: 401, message: 'Signed out' };
+      if (!copy.dirty) return { ok: true, revision: copy.cloud.revision };
+      const base = copy.cloud.revision;
+      const r = await saveProject(id, copy.project, base);
+      if (r.ok) recordCloudSave(id, base, r.revision, copy.project);
       return r;
     },
     onStatus: (s) => {
       if (active !== a) return;
       useSyncStore.setState({ status: s });
       if (s.kind === 'conflict') showConflict(s.revision);
-      if (s.kind === 'signed-out') {
-        a.expired = true;
-        useAuthStore.getState().sessionEnded();
-      }
+      // Another account signed in meanwhile is not this owner's session ending: reconcile handles that.
+      if (s.kind === 'signed-out' && signedInUser() === a.ownerId) sessionRanOut(a);
     },
     onOnline: (fn) => listen(window, 'online', fn),
     onHidden: (fn) => listen(document, 'visibilitychange', () => document.visibilityState === 'hidden' && fn()),
@@ -294,7 +318,7 @@ export const loadOtherVersion = () =>
       onMissing(a);
       return;
     }
-    useProjectStore.getState().showCloudVersion(a.id, remote.project, remote.revision);
+    useProjectStore.getState().showCloudVersion(a.id, remote.project, remote.revision, a.ownerId);
     startEngine(a);
   });
 
@@ -319,19 +343,21 @@ export const keepMine = () =>
     startEngine(a);
   });
 
-/** Conflict, or the project is gone: save this copy as a new cloud project and open that. */
+/** Conflict, or the project is gone: save this copy as a new cloud project and open that. Only for the copy's owner. */
 export const saveMineAsCopy = () =>
   run(async () => {
     const a = active;
     if (!a) return;
-    const { project } = useProjectStore.getState();
+    const { project, cloud } = useProjectStore.getState();
+    if (!showing(a.id) || cloud?.ownerId !== a.ownerId || signedInUser() !== a.ownerId) return;
     const isConflict = useSyncStore.getState().conflict !== null;
     const copy: Project = isConflict ? { ...project, name: cutName(`${project.name} (copy)`, PROJECT_NAME_MAX) } : project;
     const created = await createProject(copy);
+    if (signedInUser() !== a.ownerId) return;
     // Edits made while it was being created are not in the cloud yet: the copy carries them, and autosave sends them.
     const latest = active === a ? useProjectStore.getState().project : project;
     const mine = latest === project ? copy : { ...latest, name: latest.name === project.name ? copy.name : latest.name };
-    seedCloudCopy(created.id, mine, created.revision, latest !== project);
+    seedCloudCopy(created.id, mine, created.revision, a.ownerId, latest !== project);
     if (active !== a) return;
     navigate(`/p/${created.id}`);
     // The other version stays in the account; this device no longer needs the copy that clashed with it.
@@ -346,12 +372,14 @@ export function setConflictOpen(open: boolean) {
 /** Moves the local project into the account and opens it there; the local project starts over. */
 export const saveToAccount = () =>
   run(async () => {
-    if (currentRoute().kind === 'cloud') return;
+    const ownerId = signedInUser();
+    if (!ownerId || currentRoute().kind === 'cloud') return;
     const before = useProjectStore.getState().project;
     const created = await createProject(before);
+    if (signedInUser() !== ownerId) return;
     // Edits made while it was being created are not in the cloud yet: the copy carries them, and autosave sends them.
     const latest = projectKey() === PROJECT_AUTOSAVE_KEY ? useProjectStore.getState().project : before;
-    seedCloudCopy(created.id, latest, created.revision, latest !== before);
+    seedCloudCopy(created.id, latest, created.revision, ownerId, latest !== before);
     useSyncStore.setState({ offerSave: false });
     if (projectKey() === PROJECT_AUTOSAVE_KEY) {
       const { printer } = useBoxStore.getState().params;
@@ -388,46 +416,12 @@ function onSignedIn(signInEvent: boolean) {
   if (!isBlankProject(useProjectStore.getState().project)) useSyncStore.setState({ offerSave: true });
 }
 
-/** Cloud project ids whose device copy has changes the cloud does not have. */
-export function unsavedCloudCopies(storage: Pick<Storage, 'length' | 'key' | 'getItem'> = localStorage): string[] {
-  const ids: string[] = [];
-  for (let i = 0; i < storage.length; i++) {
-    const key = storage.key(i);
-    const id = key ? cloudIdFromKey(key) : null;
-    if (!id) continue;
-    try {
-      if (JSON.parse(storage.getItem(key!) ?? 'null')?.state?.dirty === true) ids.push(id);
-    } catch {
-      // Unreadable: nothing to save from it.
-    }
-  }
-  return ids;
-}
-
-function removeCloudCopies() {
-  try {
-    const keys: string[] = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && cloudIdFromKey(key)) keys.push(key);
-    }
-    for (const key of keys) localStorage.removeItem(key);
-  } catch {
-    // Storage we cannot reach holds no copies.
-  }
-}
-
 async function beforeSignOut(): Promise<boolean> {
   const engine = active?.engine;
   if (engine?.hasUnsaved()) await Promise.race([engine.flush(), new Promise((r) => setTimeout(r, 5000))]);
-  let unsaved: string[] = [];
-  try {
-    unsaved = unsavedCloudCopies();
-  } catch {
-    // Storage we cannot reach holds no copies.
-  }
-  if (unsaved.length) {
-    const what = unsaved.length === 1 ? 'A project has changes' : `${unsaved.length} projects have changes`;
+  const unsaved = listCloudCopies().filter((c) => c.dirty).length;
+  if (unsaved) {
+    const what = unsaved === 1 ? 'A project has changes' : `${unsaved} projects have changes`;
     if (!confirm(`${what} that are not saved to your account yet. Signing out removes them from this device. Sign out anyway?`)) return false;
   }
   // A shared computer keeps no copies of the account's projects. Leave the cloud page first, so nothing writes a copy
@@ -436,14 +430,16 @@ async function beforeSignOut(): Promise<boolean> {
   closeSignIn();
   useSyncStore.setState({ offerSave: false });
   if (currentRoute().kind === 'cloud') navigate('/');
-  removeCloudCopies();
+  dropCloudCopies(() => true);
   return true;
 }
 
 function onBeforeUnload(e: BeforeUnloadEvent) {
-  // The device copy is written on every edit, so this only warns when that write failed too.
   const { cloud, dirty } = useProjectStore.getState();
-  if (cloud && dirty && autosaveFailed()) e.preventDefault();
+  if (!cloud || !dirty) return;
+  // The device copy is written on every edit, so warn only when that write failed, or when the session has ended
+  // (a signed-out visit to this project does not keep the copy).
+  if (autosaveFailed() || active?.expired) e.preventDefault();
 }
 
 let started = false;
@@ -454,11 +450,19 @@ export function startCloudSync(): void {
   // Google, magic links and email confirmation come back with `?auth=1`; init() removes it once the session is known.
   const fromAuthLink = new URLSearchParams(location.search).has('auth');
   let status: AuthStatus = useAuthStore.getState().status;
+  let userId = signedInUser();
   useAuthStore.subscribe((s) => {
     const prev = status;
+    const prevUser = userId;
     status = s.status;
-    if (prev === status) return;
-    if (status === 'signed-in') onSignedIn(prev === 'signed-out' || (prev === 'unknown' && fromAuthLink));
+    userId = s.user?.id ?? null;
+    if (prev === status && prevUser === userId) return;
+    if (status === 'signed-in' && userId) {
+      // Copies of any other account (signed in on this browser before) go before anything can show them.
+      const owner = userId;
+      dropCloudCopies((c) => c.ownerId !== owner);
+      onSignedIn(prev === 'signed-out' || (prev === 'unknown' && fromAuthLink));
+    }
     reconcile();
   });
   onRouteChange(reconcile);

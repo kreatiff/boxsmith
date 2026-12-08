@@ -2,7 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { DEFAULT_PARAMS, type BoxParams } from '../../src/model/schema';
 import { MAX_BOXES, MAX_QUANTITY, PROJECT_FORMAT, projectFromParams, type Project } from '../../src/model/project';
 import { encodeParams, encodeProject } from '../../src/model/urlState';
-import { LEGACY_AUTOSAVE_KEY, NEWER_PROJECT_KEY, PROJECT_AUTOSAVE_KEY, PROJECT_BACKUP_KEY } from '../../src/store/storageKeys';
+import { HELD_PROJECT_KEY, LEGACY_AUTOSAVE_KEY, NEWER_PROJECT_KEY, PROJECT_AUTOSAVE_KEY, PROJECT_BACKUP_KEY } from '../../src/store/storageKeys';
 
 vi.mock('../../src/worker/client', () => ({ geometryWorker: () => ({ build: async () => { throw new Error('no worker in tests'); } }) }));
 
@@ -10,6 +10,10 @@ const mem = new Map<string, string>();
 /** Keys whose writes throw, like a full or blocked localStorage. */
 const failing = new Set<string>();
 const storage = {
+  get length() {
+    return mem.size;
+  },
+  key: (i: number) => [...mem.keys()][i] ?? null,
   getItem: (k: string) => mem.get(k) ?? null,
   setItem: (k: string, v: string) => {
     if (failing.has(k)) throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
@@ -392,7 +396,8 @@ describe('cloud project copies', () => {
   const cloudB = { ...handMade([{ id: 'b1', params: { ...DEFAULT_PARAMS, width: 91 } }]), name: 'Cloud B' };
   const stored = (key: string) => (mem.has(key) ? JSON.parse(mem.get(key)!).state : undefined);
   const copy = (key: string, state: unknown) => mem.set(key, JSON.stringify({ state, version: 0 }));
-  const link = (id: string, revision: number) => ({ id, revision, savedAt: '2026-12-09T00:00:00.000Z' });
+  const OWNER = 'u1';
+  const link = (id: string, revision: number, ownerId = OWNER) => ({ id, revision, savedAt: '2026-12-09T00:00:00.000Z', ownerId });
 
   /** A browser URL that history.pushState / replaceState really change. */
   function stubUrl(pathname: string) {
@@ -429,13 +434,17 @@ describe('cloud project copies', () => {
     const localSaved = mem.get(PROJECT_AUTOSAVE_KEY);
 
     s.navigate(`/p/${A}`);
+    // Held until the sync knows whose copy it may show: a stand-in, never the local project, and nothing written.
+    expect(s.projectKey()).toBe(HELD_PROJECT_KEY);
+    expect(s.useProjectStore.getState().project.name).toBe('Untitled project');
+    s.showCloudCopy(A);
     expect(s.projectKey()).toBe(keyA);
-    // Nothing on this device yet: a stand-in, never the local project, and nothing written until the cloud answers.
+    // Nothing on this device yet: still a stand-in, and nothing written until the cloud answers.
     expect(s.useProjectStore.getState().project.name).toBe('Untitled project');
     expect(s.useProjectStore.getState().cloud).toBeNull();
     expect(mem.has(keyA)).toBe(false);
-    expect(s.useProjectStore.getState().showCloudVersion(A, cloudA, 3)).toBe(true);
-    expect(stored(keyA)).toMatchObject({ project: cloudA, cloud: { id: A, revision: 3 }, dirty: false });
+    expect(s.useProjectStore.getState().showCloudVersion(A, cloudA, 3, OWNER)).toBe(true);
+    expect(stored(keyA)).toMatchObject({ project: cloudA, cloud: { id: A, revision: 3, ownerId: OWNER }, dirty: false });
     expect(s.useBoxStore.getState().params.width).toBe(81);
     s.useBoxStore.getState().set('depth', 44);
     expect(stored(keyA)).toMatchObject({ dirty: true, project: { boxes: [{ params: { depth: 44 } }, {}] } });
@@ -444,6 +453,7 @@ describe('cloud project copies', () => {
     copy(keyB, { project: cloudB, activeId: 'b1', cloud: link(B, 1), dirty: false });
     const savedA = mem.get(keyA);
     s.navigate(`/p/${B}`);
+    s.showCloudCopy(B);
     expect(s.useProjectStore.getState().project).toEqual(cloudB);
     expect(s.useBoxStore.getState().params.width).toBe(91);
     s.useProjectStore.getState().renameBox('b1', 'Bins');
@@ -462,10 +472,12 @@ describe('cloud project copies', () => {
   it('restores the copy, its cloud link and unsaved changes after a reload', async () => {
     copy(keyA, { project: cloudA, activeId: 'a2', cloud: link(A, 3), dirty: false });
     let s = await load(`/p/${A}`);
+    s.showCloudCopy(A);
     expect(s.projectKey()).toBe(keyA);
     expect(s.useProjectStore.getState()).toMatchObject({ project: cloudA, activeId: 'a2', cloud: link(A, 3), dirty: false });
     s.useBoxStore.getState().set('width', 55);
     s = await load(`/p/${A}`);
+    s.showCloudCopy(A);
     expect(s.useProjectStore.getState()).toMatchObject({ activeId: 'a2', cloud: link(A, 3), dirty: true });
     expect(s.useBoxStore.getState().params.width).toBe(55);
   });
@@ -485,9 +497,12 @@ describe('cloud project copies', () => {
     mem.set(LEGACY_AUTOSAVE_KEY, JSON.stringify({ state: { params: { ...DEFAULT_PARAMS, width: 99 } }, version: 0 }));
     const s = await load(`/p/${A}`);
     expect(s.useProjectStore.getState().project.boxes[0].params.width).toBe(DEFAULT_PARAMS.width);
+    s.showCloudCopy(A);
+    expect(s.useProjectStore.getState().project.boxes[0].params.width).toBe(DEFAULT_PARAMS.width);
     s.navigate('/');
     expect(s.useProjectStore.getState().project.boxes[0].params.width).toBe(99);
     s.navigate(`/p/${B}`);
+    s.showCloudCopy(B);
     expect(s.useProjectStore.getState().project.boxes[0].params.width).toBe(DEFAULT_PARAMS.width);
   });
 
@@ -496,6 +511,7 @@ describe('cloud project copies', () => {
     copy(keyA, { project: newer, activeId: 'z', cloud: link(A, 9), dirty: true });
     const s = await load('/');
     s.navigate(`/p/${A}`);
+    s.showCloudCopy(A);
     const state = s.useProjectStore.getState();
     expect(state.notice).toContain('saved by a newer version of Boxsmith');
     expect(state).toMatchObject({ cloud: null, dirty: false });
@@ -509,6 +525,7 @@ describe('cloud project copies', () => {
     mem.set(keyA, '{not json');
     const s = await load('/');
     s.navigate(`/p/${A}`);
+    s.showCloudCopy(A);
     expect(s.useProjectStore.getState().project.name).toBe('Untitled project');
     s.useProjectStore.getState().setName('Typed during loading');
     expect(stored(keyA).project.boxes[0].params.width).toBe(DEFAULT_PARAMS.width);
@@ -517,17 +534,21 @@ describe('cloud project copies', () => {
 
   it('shows a cloud version only in the store of that project', async () => {
     const s = await load(`/p/${A}`);
-    expect(s.useProjectStore.getState().showCloudVersion(B, cloudB, 1)).toBe(false);
+    // Held: not even this project's own version lands before the sync lets the copy show.
+    expect(s.useProjectStore.getState().showCloudVersion(A, cloudA, 1, OWNER)).toBe(false);
+    s.showCloudCopy(A);
+    expect(s.useProjectStore.getState().showCloudVersion(B, cloudB, 1, OWNER)).toBe(false);
     expect(mem.has(keyA)).toBe(false);
     expect(mem.has(keyB)).toBe(false);
     s.navigate('/');
-    expect(s.useProjectStore.getState().showCloudVersion(A, cloudA, 1)).toBe(false);
+    expect(s.useProjectStore.getState().showCloudVersion(A, cloudA, 1, OWNER)).toBe(false);
     expect(stored(PROJECT_AUTOSAVE_KEY).project).toEqual(local);
   });
 
   it('records a save, keeping the copy dirty when it changed during the save', async () => {
     copy(keyA, { project: cloudA, activeId: 'a1', cloud: link(A, 3), dirty: false });
     const s = await load(`/p/${A}`);
+    s.showCloudCopy(A);
     s.useBoxStore.getState().set('width', 60);
     let snapshot = s.useProjectStore.getState().project;
     s.useBoxStore.getState().set('width', 61); // while the save runs
@@ -537,18 +558,19 @@ describe('cloud project copies', () => {
     s.recordCloudSave(A, 3, 5, snapshot); // based on an old revision: ignored
     expect(s.useProjectStore.getState().cloud?.revision).toBe(4);
     s.recordCloudSave(A, 4, 5, snapshot);
-    expect(s.useProjectStore.getState()).toMatchObject({ cloud: { id: A, revision: 5 }, dirty: false });
-    expect(stored(keyA)).toMatchObject({ cloud: { id: A, revision: 5 }, dirty: false });
+    expect(s.useProjectStore.getState()).toMatchObject({ cloud: { id: A, revision: 5, ownerId: OWNER }, dirty: false });
+    expect(stored(keyA)).toMatchObject({ cloud: { id: A, revision: 5, ownerId: OWNER }, dirty: false });
   });
 
   it('records a save that finishes after the user has left the project in its stored copy', async () => {
     copy(keyA, { project: cloudA, activeId: 'a1', cloud: link(A, 3), dirty: false });
     const s = await load(`/p/${A}`);
+    s.showCloudCopy(A);
     s.useBoxStore.getState().set('width', 60);
     const snapshot = s.useProjectStore.getState().project;
     s.navigate('/');
     s.recordCloudSave(A, 3, 4, snapshot);
-    expect(stored(keyA)).toMatchObject({ cloud: { id: A, revision: 4 }, dirty: false, project: { boxes: [{ params: { width: 60 } }, {}] } });
+    expect(stored(keyA)).toMatchObject({ cloud: { id: A, revision: 4, ownerId: OWNER }, dirty: false, project: { boxes: [{ params: { width: 60 } }, {}] } });
     expect(stored(PROJECT_AUTOSAVE_KEY).project).toEqual(local);
     // A copy removed meanwhile (sign-out) stays removed.
     mem.delete(keyA);
@@ -558,16 +580,76 @@ describe('cloud project copies', () => {
 
   it('seeds, rebases and forgets copies', async () => {
     const s = await load('/');
-    s.seedCloudCopy(A, cloudA, 1);
-    expect(stored(keyA)).toMatchObject({ project: cloudA, activeId: 'a1', cloud: { id: A, revision: 1 }, dirty: false });
+    s.seedCloudCopy(A, cloudA, 1, OWNER);
+    expect(stored(keyA)).toMatchObject({ project: cloudA, activeId: 'a1', cloud: { id: A, revision: 1, ownerId: OWNER }, dirty: false });
     s.navigate(`/p/${A}`);
+    s.showCloudCopy(A);
     expect(s.useProjectStore.getState().project).toEqual(cloudA);
     s.rebaseCloudCopy(A, 6);
-    expect(stored(keyA)).toMatchObject({ cloud: { id: A, revision: 6 }, dirty: true });
+    expect(stored(keyA)).toMatchObject({ cloud: { id: A, revision: 6, ownerId: OWNER }, dirty: true });
     s.forgetCloudCopy(A); // shown: kept
     expect(mem.has(keyA)).toBe(true);
     s.navigate('/');
     s.forgetCloudCopy(A);
+    expect(mem.has(keyA)).toBe(false);
+  });
+
+  it('holds a cloud project’s copy back until it may show, and never stores the stand-in', async () => {
+    copy(keyA, { project: cloudA, activeId: 'a1', cloud: link(A, 3), dirty: true });
+    const before = new Map(mem);
+    const s = await load(`/p/${A}`);
+    expect(s.projectKey()).toBe(HELD_PROJECT_KEY);
+    expect(s.useProjectStore.getState()).toMatchObject({ project: { name: 'Untitled project' }, cloud: null, dirty: false });
+    expect(s.useBoxStore.getState().params.width).toBe(DEFAULT_PARAMS.width);
+    s.useBoxStore.getState().set('width', 33);
+    s.useProjectStore.getState().setName('Typed while held');
+    expect(mem).toEqual(before);
+    s.showCloudCopy(A);
+    expect(s.useProjectStore.getState()).toMatchObject({ project: cloudA, cloud: link(A, 3), dirty: true });
+    s.hideCloudCopy();
+    expect(s.projectKey()).toBe(HELD_PROJECT_KEY);
+    expect(s.useProjectStore.getState().project.name).toBe('Untitled project');
+    // Leaving the page forgets the permission: coming back is held again.
+    s.showCloudCopy(A);
+    s.navigate('/');
+    s.navigate(`/p/${A}`);
+    expect(s.projectKey()).toBe(HELD_PROJECT_KEY);
+    expect(stored(keyA)).toMatchObject({ project: cloudA, dirty: true });
+  });
+
+  it('counts a copy without an owner as nobody’s: it opens empty', async () => {
+    const { ownerId: _, ...unowned } = link(A, 3);
+    copy(keyA, { project: cloudA, activeId: 'a1', cloud: unowned, dirty: true });
+    const s = await load(`/p/${A}`);
+    expect(s.cloudCopyInfo(A)).toEqual({ id: A, ownerId: null, dirty: false });
+    expect(s.readCloudCopy(A)).toBeNull();
+    s.showCloudCopy(A);
+    expect(s.useProjectStore.getState()).toMatchObject({ project: { name: 'Untitled project' }, cloud: null, dirty: false });
+  });
+
+  it('lists, reads and drops copies; the one on screen is hidden before it goes', async () => {
+    copy(keyA, { project: cloudA, activeId: 'a1', cloud: link(A, 3), dirty: false });
+    copy(keyB, { project: cloudB, activeId: 'b1', cloud: link(B, 1, 'u2'), dirty: true });
+    mem.set('boxsmith:project:0b6f1f9e-3c1a-4c6e-9d36-1b2f8a1e7c02', '{not json');
+    const s = await load(`/p/${A}`);
+    expect(s.listCloudCopies()).toEqual(
+      expect.arrayContaining([
+        { id: A, ownerId: OWNER, dirty: false },
+        { id: B, ownerId: 'u2', dirty: true },
+        { id: '0b6f1f9e-3c1a-4c6e-9d36-1b2f8a1e7c02', ownerId: null, dirty: false },
+      ]),
+    );
+    expect(s.readCloudCopy(B)).toEqual({ project: cloudB, cloud: link(B, 1, 'u2'), dirty: true });
+    s.showCloudCopy(A);
+    s.useBoxStore.getState().set('width', 57);
+    // What the store holds counts for the copy on screen.
+    expect(s.readCloudCopy(A)).toMatchObject({ cloud: link(A, 3), dirty: true, project: { boxes: [{ params: { width: 57 } }, {}] } });
+
+    s.dropCloudCopies((c) => c.ownerId !== 'u2');
+    expect(s.projectKey()).toBe(HELD_PROJECT_KEY);
+    expect(s.useProjectStore.getState().project.name).toBe('Untitled project');
+    expect([...mem.keys()].filter((k) => k.startsWith('boxsmith:project:') && k !== PROJECT_AUTOSAVE_KEY)).toEqual([keyB]);
+    s.useBoxStore.getState().set('width', 58);
     expect(mem.has(keyA)).toBe(false);
   });
 

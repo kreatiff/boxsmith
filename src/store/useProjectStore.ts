@@ -16,14 +16,20 @@ import {
   type ProjectBox,
 } from '../model/project';
 import { currentRoute, onRouteChange, type Route } from '../router';
-import { LEGACY_AUTOSAVE_KEY, NEWER_PROJECT_KEY, PROJECT_AUTOSAVE_KEY, cloudIdFromKey, cloudProjectKey } from './storageKeys';
+import { HELD_PROJECT_KEY, LEGACY_AUTOSAVE_KEY, NEWER_PROJECT_KEY, PROJECT_AUTOSAVE_KEY, cloudIdFromKey, cloudProjectKey } from './storageKeys';
 import { useBoxStore, type UndoHistory } from './useBoxStore';
 
 const NEWER_NOTICE = 'This project was saved by a newer version of Boxsmith. An older copy is shown';
 const EMPTY: UndoHistory = { past: [], future: [] };
 
-/** Which cloud project a device copy belongs to, and the revision the cloud had when they last matched. */
-export type CloudLink = { id: string; revision: number; savedAt: string };
+/**
+ * Which cloud project a device copy is of, the account it belongs to (`ownerId`, a user id), and the revision the cloud
+ * had when they last matched.
+ */
+export type CloudLink = { id: string; revision: number; savedAt: string; ownerId: string };
+
+/** A device copy of a cloud project as stored: whose it is (null: unreadable, or from before owners were recorded). */
+export type CloudCopyInfo = { id: string; ownerId: string | null; dirty: boolean };
 
 type ProjectStore = {
   project: Project;
@@ -55,11 +61,11 @@ type ProjectStore = {
    */
   openProject: (p: Project) => void;
   /**
-   * Show the cloud version of project `id` (loaded, or chosen in a conflict); the copy is then clean. Ignored, and
-   * false, unless the store is on that project's key: a load that finishes after the user has moved on must not land
-   * in another project.
+   * Show the cloud version of project `id` (loaded, or chosen in a conflict), which belongs to `ownerId`; the copy is
+   * then clean. Ignored, and false, unless the store is on that project's key: a load that finishes after the user has
+   * moved on must not land in another project.
    */
-  showCloudVersion: (id: string, p: Project, revision: number) => boolean;
+  showCloudVersion: (id: string, p: Project, revision: number, ownerId: string) => boolean;
 };
 
 type Persisted = Pick<ProjectStore, 'project' | 'activeId' | 'openedFromLink' | 'cloud' | 'dirty'>;
@@ -85,6 +91,7 @@ export const autosaveFailed = () => lastSaveFailed;
  */
 const storage: PersistStorage<Persisted> = {
   getItem: (name) => {
+    if (name === HELD_PROJECT_KEY) return null;
     try {
       const raw = localStorage.getItem(name);
       return raw === null ? null : JSON.parse(raw);
@@ -93,6 +100,7 @@ const storage: PersistStorage<Persisted> = {
     }
   },
   setItem: (name, value) => {
+    if (name === HELD_PROJECT_KEY) return;
     try {
       localStorage.setItem(name, JSON.stringify(value));
       lastSaveFailed = false;
@@ -119,9 +127,20 @@ function legacyProject(): Project {
   }
 }
 
-/** The autosave key for a route: one per cloud project, and one for everything kept only on this device. */
-export const keyForRoute = (route: Route) =>
-  CLOUD_ENABLED && route.kind === 'cloud' ? cloudProjectKey(route.id) : PROJECT_AUTOSAVE_KEY;
+/**
+ * The cloud project whose device copy the store may show, at its `/p/<id>`: set by the cloud sync (showCloudCopy) once
+ * it knows the signed-in user owns that copy. Until then the store holds a stand-in that is never stored.
+ */
+let shownCloudId: string | null = null;
+
+/**
+ * The autosave key for a route: one per cloud project (held until the sync lets it show), and one for everything kept
+ * only on this device.
+ */
+export function keyForRoute(route: Route): string {
+  if (!CLOUD_ENABLED || route.kind !== 'cloud') return PROJECT_AUTOSAVE_KEY;
+  return route.id === shownCloudId ? cloudProjectKey(route.id) : HELD_PROJECT_KEY;
+}
 
 /** The key the store reads and writes now. Changed only by switchProjectKey. */
 let storeKey = keyForRoute(currentRoute());
@@ -130,8 +149,8 @@ export const projectKey = () => storeKey;
 /** What a key with nothing (usable) stored opens as. */
 function emptyState(key: string): Persisted & { notice: null } {
   // The single-box autosave of old Boxsmiths only ever becomes the local project. A cloud project with no copy on
-  // this device shows a stand-in until its cloud version loads; the stand-in is never saved to the cloud.
-  const project = cloudIdFromKey(key) ? projectFromParams(DEFAULT_PARAMS) : legacyProject();
+  // this device (or one not yet known to be the user's) shows a stand-in; the stand-in is never saved to the cloud.
+  const project = key === PROJECT_AUTOSAVE_KEY ? legacyProject() : projectFromParams(DEFAULT_PARAMS);
   return { project, activeId: project.boxes[0].id, openedFromLink: false, notice: null, cloud: null, dirty: false };
 }
 
@@ -139,8 +158,10 @@ const isRevision = (v: unknown): v is number => typeof v === 'number' && Number.
 
 function parseCloudLink(v: unknown, id: string): CloudLink | null {
   if (typeof v !== 'object' || v === null) return null;
-  const { id: linked, revision, savedAt } = v as Record<string, unknown>;
-  return linked === id && isRevision(revision) && typeof savedAt === 'string' ? { id, revision, savedAt } : null;
+  const { id: linked, revision, savedAt, ownerId } = v as Record<string, unknown>;
+  return linked === id && isRevision(revision) && typeof savedAt === 'string' && typeof ownerId === 'string' && ownerId
+    ? { id, revision, savedAt, ownerId }
+    : null;
 }
 
 const mapBoxes = (p: Project, fn: (b: ProjectBox[]) => ProjectBox[]): Project => ({ ...p, boxes: fn(p.boxes) });
@@ -198,11 +219,12 @@ export const useProjectStore = create<ProjectStore>()(
           set({ project: p, activeId: p.boxes[0].id, openedFromLink: false, dirty: get().cloud !== null });
           useBoxStore.getState().switchTo(p.boxes[0].params, EMPTY);
         },
-        showCloudVersion: (id, p, revision) => {
+        showCloudVersion: (id, p, revision, ownerId) => {
           if (storeKey !== cloudProjectKey(id) || !p.boxes.length) return false;
           parked.clear();
           const activeId = p.boxes.some((b) => b.id === get().activeId) ? get().activeId : p.boxes[0].id;
-          set({ project: p, activeId, openedFromLink: false, cloud: { id, revision, savedAt: new Date().toISOString() }, dirty: false });
+          const cloud = { id, revision, savedAt: new Date().toISOString(), ownerId };
+          set({ project: p, activeId, openedFromLink: false, cloud, dirty: false });
           showActiveBox();
           return true;
         },
@@ -236,6 +258,8 @@ export const useProjectStore = create<ProjectStore>()(
         const activeId = project.boxes.some((b) => b.id === saved?.activeId) ? (saved!.activeId as string) : project.boxes[0].id;
         const id = cloudIdFromKey(storeKey);
         const cloud = id ? parseCloudLink(saved?.cloud, id) : null;
+        // A cloud project's copy without its link (whose it is, which revision) is nobody's: it opens as empty.
+        if (id && !cloud) return fresh;
         return { ...fresh, project, activeId, openedFromLink: saved?.openedFromLink === true, cloud, dirty: cloud !== null && saved?.dirty === true };
       },
     },
@@ -267,18 +291,88 @@ export function switchProjectKey(key: string): void {
 }
 
 /**
- * Write a device copy for cloud project `id` without opening it (before navigating to it). `dirty`: `project` has
- * changes that revision `revision` lacks.
+ * Let the store show cloud project `id`'s device copy at `/p/<id>`: the signed-in user owns it (or there is none yet,
+ * and the cloud version is about to be shown). Until the route changes.
  */
-export function seedCloudCopy(id: string, project: Project, revision: number, dirty = false): void {
+export function showCloudCopy(id: string): void {
+  shownCloudId = id;
+  switchProjectKey(keyForRoute(currentRoute()));
+}
+
+/** Stop showing a cloud project's copy: at `/p/<id>` the store goes back to the stand-in, which is never stored. */
+export function hideCloudCopy(): void {
+  shownCloudId = null;
+  switchProjectKey(keyForRoute(currentRoute()));
+}
+
+/**
+ * Write a device copy of cloud project `id`, owned by `ownerId`, without opening it (before navigating to it).
+ * `dirty`: `project` has changes that revision `revision` lacks.
+ */
+export function seedCloudCopy(id: string, project: Project, revision: number, ownerId: string, dirty = false): void {
   const state: Persisted = {
     project,
     activeId: project.boxes[0].id,
     openedFromLink: false,
-    cloud: { id, revision, savedAt: new Date().toISOString() },
+    cloud: { id, revision, savedAt: new Date().toISOString(), ownerId },
     dirty,
   };
   storage.setItem(cloudProjectKey(id), { state, version: 0 });
+}
+
+/** What is stored for cloud project `id`'s device copy; null when nothing is. */
+export function cloudCopyInfo(id: string): CloudCopyInfo | null {
+  const key = cloudProjectKey(id);
+  try {
+    if (localStorage.getItem(key) === null) return null;
+  } catch {
+    return null;
+  }
+  const state = (storage.getItem(key) as { state?: { cloud?: unknown; dirty?: unknown } } | null)?.state;
+  const cloud = parseCloudLink(state?.cloud, id);
+  return { id, ownerId: cloud?.ownerId ?? null, dirty: cloud !== null && state?.dirty === true };
+}
+
+/** Every cloud project's device copy on this device, as stored. */
+export function listCloudCopies(): CloudCopyInfo[] {
+  const ids: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const id = cloudIdFromKey(localStorage.key(i) ?? '');
+      if (id) ids.push(id);
+    }
+  } catch {
+    return [];
+  }
+  return ids.flatMap((id) => cloudCopyInfo(id) ?? []);
+}
+
+/**
+ * Remove the device copies `drop` picks. The one on screen is judged by what the store holds, and hidden before it
+ * goes, so the editor stops showing it and nothing writes it back.
+ */
+export function dropCloudCopies(drop: (copy: CloudCopyInfo) => boolean): void {
+  const shownId = cloudIdFromKey(storeKey);
+  if (shownId) {
+    const { cloud, dirty } = useProjectStore.getState();
+    if (drop({ id: shownId, ownerId: cloud?.ownerId ?? null, dirty })) hideCloudCopy();
+  }
+  for (const copy of listCloudCopies()) if (drop(copy)) storage.removeItem(cloudProjectKey(copy.id));
+}
+
+/**
+ * Cloud project `id`'s copy as it is now: the store's, while it shows that project, otherwise the stored one. Null when
+ * there is none (or it cannot be read).
+ */
+export function readCloudCopy(id: string): { project: Project; cloud: CloudLink; dirty: boolean } | null {
+  if (storeKey === cloudProjectKey(id)) {
+    const { project, cloud, dirty } = useProjectStore.getState();
+    return cloud?.id === id ? { project, cloud, dirty } : null;
+  }
+  const state = (storage.getItem(cloudProjectKey(id)) as { state?: { project?: unknown; cloud?: unknown; dirty?: unknown } } | null)?.state;
+  const cloud = parseCloudLink(state?.cloud, id);
+  const project = cloud && parseProject(state?.project);
+  return cloud && project ? { project, cloud, dirty: state?.dirty === true } : null;
 }
 
 /** Remove the device copy of cloud project `id`, unless the store is showing it. */
@@ -298,14 +392,15 @@ export function recordCloudSave(id: string, base: number, revision: number, save
   if (storeKey === cloudProjectKey(id)) {
     const { cloud, project, dirty } = useProjectStore.getState();
     if (cloud?.id !== id || cloud.revision !== base) return;
-    useProjectStore.setState({ cloud: { id, revision, savedAt }, dirty: dirty && project !== saved });
+    useProjectStore.setState({ cloud: { ...cloud, revision, savedAt }, dirty: dirty && project !== saved });
     return;
   }
   const stored = storage.getItem(cloudProjectKey(id)) as { state?: Partial<Persisted>; version?: number } | null;
   const state = stored?.state;
-  if (!state || state.cloud?.id !== id || state.cloud.revision !== base) return;
+  const cloud = parseCloudLink(state?.cloud, id);
+  if (!state || cloud?.revision !== base) return;
   const changed = JSON.stringify(state.project) !== JSON.stringify(saved);
-  storage.setItem(cloudProjectKey(id), { ...stored, state: { ...(state as Persisted), cloud: { id, revision, savedAt }, dirty: state.dirty === true && changed } });
+  storage.setItem(cloudProjectKey(id), { ...stored, state: { ...(state as Persisted), cloud: { ...cloud, revision, savedAt }, dirty: state.dirty === true && changed } });
 }
 
 /** "Keep mine" after a conflict: the copy now counts as based on `revision`, so the next save goes over it. */
@@ -335,8 +430,12 @@ useBoxStore.subscribe(({ params }) => {
   }
 });
 
-// Each page has its own copy: `/p/<id>` its cloud project's, everything else the local project.
-onRouteChange((route) => switchProjectKey(keyForRoute(route)));
+// Each page has its own copy: `/p/<id>` its cloud project's (once the sync lets it show), everything else the local
+// project's.
+onRouteChange((route) => {
+  if (route.kind !== 'cloud' || route.id !== shownCloudId) shownCloudId = null;
+  switchProjectKey(keyForRoute(route));
+});
 
 // Start the editor on the active box.
 showActiveBox();

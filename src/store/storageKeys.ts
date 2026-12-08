@@ -11,9 +11,16 @@ export const NEWER_PROJECT_KEY = 'boxsmith:project:newer';
 
 /**
  * The device copy of a cloud project (`/p/<uuid>`): `boxsmith:project:<uuid>`. One key per project, so two tabs on
- * different projects never write over each other. Removed on sign-out.
+ * different projects never write over each other. Each copy records the account it belongs to; only that account
+ * ever sees it, and copies of any other account are removed (see cloud/sync).
  */
 const CLOUD_PROJECT_KEY = /^boxsmith:project:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 export const cloudProjectKey = (id: string) => `boxsmith:project:${id}`;
 /** The project id of a cloud project key, or null for any other key (the local autosave, the backup, …). */
 export const cloudIdFromKey = (key: string): string | null => CLOUD_PROJECT_KEY.exec(key)?.[1] ?? null;
+
+/**
+ * What the project store uses at `/p/<uuid>` until the cloud sync knows the signed-in user owns that project's device
+ * copy. Never stored: reads find nothing and writes go nowhere, so the editor holds a stand-in meanwhile.
+ */
+export const HELD_PROJECT_KEY = 'boxsmith:project:held';
