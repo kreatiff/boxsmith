@@ -12,10 +12,10 @@ npx wrangler r2 bucket create boxsmith-share
 npx wrangler deploy -c wrangler.toml
 ```
 
-Then build Boxsmith with the Worker's URL:
+Then point Boxsmith at the Worker's URL. Production builds, including Cloudflare's Git-connected builds, read it from `.env.production` in the repo root:
 
 ```sh
-VITE_SHARE_ENDPOINT=https://boxsmith-share.1pod.top npm run build
+VITE_SHARE_ENDPOINT=https://boxsmith-share.1pod.top
 ```
 
 Without `VITE_SHARE_ENDPOINT` the button is hidden. For local dev, put it in `.env.local`.
