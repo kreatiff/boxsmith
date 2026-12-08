@@ -767,6 +767,25 @@ Test with a mocked `fetch` and in Worker tests: the conflict path, owner isolati
   - `beforeunload` warns only while changes are neither saved to the cloud nor written locally. The local write is synchronous, so in practice it never warns.
 - First sign-in with a local project that differs from the default: show the prompt "Save ‘<name>’ to your account?", with **Save** (`createProject`, navigate to `/p/<id>`) or **Not now**.
 
+Decided while starting the task (2026-12-09):
+- **Switching the autosave key.** The store computes its persist key when it is created, from `location.pathname`: `/p/<uuid>` uses `boxsmith:project:<uuid>`, and anything else uses `boxsmith:project:v1`. On navigation it calls `useProjectStore.persist.setOptions({ name })` and then `persist.rehydrate()`. The new project must never be written under the old key. The legacy `box-designer:v1` migration applies only to the local key. The newer-format guard applies to every key.
+- **Save to account.** The project bar has a **Save to account** button while you are signed in and on a local project. It does the same as the first sign-in prompt: `createProject`, then navigate to `/p/<id>`. The local slot then starts a fresh default project, because the work now lives in the account.
+- **Signed out at `/p/<id>`:** go to `/` and open the sign-in dialog with "Sign in to open this project". After signing in, go back to `/p/<id>`. Pass that path as the `callbackURL` for Google and magic links.
+- **Save failures, by `SaveResult.code` / `status`:**
+
+  | Result | Status shown | Then |
+  |---|---|---|
+  | 401 | "Signed out · changes kept on this device" | Offer to sign in |
+  | 404 | "No longer in your account" | Offer **Save mine as a copy** |
+  | 413 or `INVALID_PROJECT` | "Too large to save to your account" | Stop retrying |
+  | Other errors | "Couldn't save · retrying" | Same backoff as offline |
+
+- **Keep mine** uses the `revision` that comes back with the 409, then saves again.
+- **Sign out:** if a cloud project has unsaved changes, ask first. Then remove every `boxsmith:project:<uuid>` key and go to `/`, so a shared computer keeps no copies of the account's projects.
+- **A `#P=` link opened at `/p/<id>`** opens into the local project at `/`.
+- `/s/<id>` is only recognised by the router here; Task 3.4 builds the view.
+- **Testability:** the autosave engine is a module with its dependencies injected (clock and timers, `save`, a status callback). Test it with fake timers: the debounce, the 10 s cap, a single save in flight, an edit made during a save, the backoff, `online`, `hidden`, and each failure kind.
+
 ### Task 3.3: My projects
 
 `src/ui/account/ProjectsDialog.tsx`: a list sorted by last change. Each row shows a **client-drawn footprint** (an SVG made from `derive(firstBox.params)`: rounded rect plus divider lines; no images stored, as requested), the name, the box count and a relative time. Row actions: Open, Rename, Duplicate (load, then `createProject`), Share link (copy / stop sharing), Delete (confirm; hard delete). The dialog also has **New project** and **Import a .boxsmith.json**.
@@ -780,6 +799,7 @@ Read-only: the editor panels are disabled and a banner says "Shared by its owner
 - **Delete account:** calls Better Auth's `deleteUser` endpoint (`POST /api/auth/delete-user`); projects and box versions cascade via `ON DELETE CASCADE` on `owner_id` / `project_id`.
 - **Download all my projects:** a zip (fflate) of `.boxsmith.json` files.
 - **README:** change "no account, no server, no upload" to say that accounts are optional, and what is stored: email or OAuth identity, project JSON, nothing else.
+- **Sign-up dead end while email is off** (from the Task 3.0–3.1 review). With no Resend key, `REQUIRE_EMAIL_VERIFICATION` defaults to on. Sign-up then answers "check your email", but no email is sent and sign-in fails with `EMAIL_NOT_VERIFIED`. Fix: when email is off and verification is required, answer `POST /api/auth/sign-up/email` up front with `503 EMAIL_NOT_CONFIGURED`. Expose this in `/api/auth/capabilities`, so the dialog hides **Create account** or points to Google.
 
 ---
 
@@ -1072,6 +1092,7 @@ Tests (`tests/model/compat.test.ts`). Each fix must clear its own issue:
   - `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY` (optional bot protection)
 - **Deploy gate (I3).** Workers Builds deploys on every push to `master`, so `migrations/0002_rate_limit.sql` must be applied to the remote D1 before this branch reaches `master`, or the deploy command becomes `npx wrangler d1 migrations apply boxsmith --remote && npx wrangler deploy`. The user decides which.
 - **Before launch (M12).** Add a per-user rate limit on project writes (a Workers Rate Limiting binding or a WAF rule).
+- **Before launch: password-reset timing.** With Resend configured, a reset for an existing account waits for the Resend call, so it answers more slowly than one for an unknown address. Fix it by passing `ctx.waitUntil` as Better Auth's `advanced.backgroundTasks.handler`, or by giving that route a minimum response time.
 - **Rate limits are per IP (M2).** Better Auth keys its limits on `cf-connecting-ip`, so 5 sign-ins per minute can be tight for people behind a shared NAT (an office, a school, carrier-grade NAT). Session checks (`/get-session`) are not counted.
 - Local dev runs both servers together (`npm run dev:api` and `npm run dev`) using gitignored `.dev.vars` (`REQUIRE_EMAIL_VERIFICATION=false` for local testing without an inbox). `dev:api` passes `--infer-origin-from-routes=false`: otherwise `wrangler dev` rewrites `request.url` to the custom-domain route (`http://boxsmith.1pod.top`), the Worker no longer looks local, and the localhost origins are not trusted.
 
