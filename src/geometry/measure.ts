@@ -21,6 +21,8 @@ export type Measurements = {
   dividers: null | { min: number; max: number; at: [number, number, number] };
   /** Highest point of the rim line. */
   top: number;
+  /** Stacking lip height and the depth of the recess under the walls, or null without a stacking lip. */
+  lip: null | { height: number; recess: number };
 };
 
 /** Gaps between the inner faces at ±inner/2 and dividers of thickness t centred at `centres` (sorted). */
@@ -63,5 +65,6 @@ export function measure(d: Derived, fp: Footprint): Measurements {
     gaps: { x: gapsAlong(d.innerW, dv.xs, dv.thickness), y: gapsAlong(d.innerD, dv.ys, dv.thickness) },
     dividers,
     top: d.maxHeight,
+    lip: d.rim.style === 'lip' ? { height: d.rim.size, recess: d.rim.recess } : null,
   };
 }

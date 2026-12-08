@@ -17,7 +17,8 @@ export type Derived = {
   /** Indexed 0..3 = front, right, back, left (CCW from front-left). */
   wallEnds: [WallEnds, WallEnds, WallEnds, WallEnds];
   cornerTransition: BoxParams['cornerTransition'];
-  rim: { style: BoxParams['rim']['style']; size: number; clearance: number };
+  /** `recess` is the depth of the groove under a stacking-lip wall (0 for other rims). */
+  rim: { style: BoxParams['rim']['style']; size: number; clearance: number; recess: number };
   maxHeight: number;
   minHeight: number;
   dividers: {
@@ -213,31 +214,41 @@ function resolveRim(
   warn: (id: string, msg: string) => void,
 ): Derived['rim'] {
   const c = rim.clearance;
-  if (rim.style === 'flat') return { style: 'flat', size: 0, clearance: c };
+  if (rim.style === 'flat') return { style: 'flat', size: 0, clearance: c, recess: 0 };
   if (rim.style === 'lip') {
     // The groove under the wall must stay below the floor top with 0.4 mm to spare, or the floor only touches the wall.
     const room = Math.min(floor - 0.4, usableHeight / 3);
     if (room < 0.2) {
       warn('lip-floor-thin', 'Stacking lip needs a floor of at least 0.8 mm — using a flat rim instead.');
-      return { style: 'flat', size: 0, clearance: c };
+      return { style: 'flat', size: 0, clearance: c, recess: 0 };
     }
-    const size = Math.min(rim.size, room);
-    if (size < rim.size) warn('rim-clamped', `Stacking lip height clamped to ${size.toFixed(1)} mm (limited by the floor thickness).`);
+    // Without its own recess depth, the recess matches the lip and the floor limits both.
+    const linked = rim.recess === undefined;
+    const size = Math.min(rim.size, linked ? room : usableHeight / 3);
+    if (size < rim.size) {
+      warn('rim-clamped', `Stacking lip height clamped to ${size.toFixed(1)} mm (limited by the ${linked ? 'floor thickness' : 'wall height'}).`);
+    }
+    const recess = linked ? size : Math.min(rim.recess!, room);
+    if (!linked && recess < rim.recess!) warn('recess-clamped', `Recess depth clamped to ${recess.toFixed(1)} mm (limited by the floor thickness).`);
+    if (recess < size - 0.01) {
+      const gap = (size - recess).toFixed(1);
+      warn('lip-gap', `The recess is ${gap} mm shallower than the lip, so stacked boxes rest on the lip with a ${gap} mm gap between them.`);
+    }
     if (wall < 4 * c + 0.8) warn('lip-thin-wall', `Stacking lip needs a thicker wall (about ${(4 * c + 0.8).toFixed(1)} mm or more) to print a usable tongue.`);
-    return { style: 'lip', size, clearance: Math.min(c, wall / 4 - 0.01) };
+    return { style: 'lip', size, clearance: Math.min(c, wall / 4 - 0.01), recess };
   }
   if (rim.style === 'bead') {
     const maxD = Math.max(wall, Math.min(usableHeight * 0.6, wall * 4, wall + innerMin / 2 - 1));
     const D = Math.min(rim.size, maxD);
     if (D < rim.size) warn('rim-clamped', `Bead diameter clamped to ${D.toFixed(1)} mm.`);
     if (D > wall * 2) warn('bead-overhang', 'Large bead: the underside overhangs a lot and may need supports.');
-    if (D <= wall + 0.05) return { style: 'rounded', size: wall / 2, clearance: c };
-    return { style: 'bead', size: D, clearance: c };
+    if (D <= wall + 0.05) return { style: 'rounded', size: wall / 2, clearance: c, recess: 0 };
+    return { style: 'bead', size: D, clearance: c, recess: 0 };
   }
   const max = Math.min(wall / 2, usableHeight / 2);
   const size = Math.min(rim.size, max);
   if (size < rim.size) warn('rim-clamped', `Rim ${rim.style} size clamped to ${size.toFixed(2)} mm (half the wall thickness).`);
-  return { style: rim.style, size, clearance: c };
+  return { style: rim.style, size, clearance: c, recess: 0 };
 }
 
 /** A resolved divider: centre offset from the inner start edge, and its index among the stored dividers (sorted). */

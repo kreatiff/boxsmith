@@ -55,6 +55,11 @@ export const RimSchema = z.object({
   size: z.number().min(0.2).max(20).default(1),
   /** Stacking lip only: gap between tongue and groove, mm. */
   clearance: z.number().min(0).max(1).default(0.2),
+  /**
+   * Stacking lip only: depth of the recess under the walls that takes the lip of the box below, mm.
+   * Unset means "same as the lip height" (both are then limited by the floor, as before this setting existed).
+   */
+  recess: z.number().min(0.2).max(20).optional(),
 });
 export type Rim = z.infer<typeof RimSchema>;
 

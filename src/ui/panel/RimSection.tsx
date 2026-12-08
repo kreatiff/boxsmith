@@ -28,19 +28,41 @@ export function RimSection() {
           value={rim.size}
           onChange={(v) => set('rim', { ...rim, size: v })}
           min={0.2}
-          max={rim.style === 'bead' ? 12 : rim.style === 'lip' ? 3 : 4}
+          max={rim.style === 'bead' ? 12 : rim.style === 'lip' ? 6 : 4}
           step={0.1}
           hint={
             rim.style === 'bead'
               ? 'A rolled lip that overhangs both faces. Bigger than ~2× the wall may need supports.'
               : rim.style === 'lip'
-                ? 'Raised tongue on top of each wall; the underside has a matching groove, so identical boxes stack and stay put. Needs walls of ~2.4 mm or more and a floor over 0.8 mm. Overall height grows by the lip height.'
+                ? 'Raised tongue on top of each wall; a recess under the walls takes the lip of the box below, so identical boxes stack and stay put. Needs walls of ~2.4 mm or more and a floor over 0.8 mm. Overall height grows by the lip height.'
                 : 'Limited to half the wall thickness.'
           }
         />
       )}
       {rim.style === 'lip' && (
-        <NumberField label="Fit clearance" value={rim.clearance} onChange={(v) => set('rim', { ...rim, clearance: v })} min={0} max={0.6} step={0.05} hint="Gap between tongue and groove. 0.2 suits most FDM printers; raise it if boxes bind." />
+        <>
+          <div className="subhead">Recess underneath</div>
+          <div className="segmented" role="radiogroup" aria-label="Recess depth">
+            <button role="radio" aria-checked={rim.recess === undefined} className={rim.recess === undefined ? 'on' : ''} onClick={() => set('rim', { ...rim, recess: undefined })}>
+              Match lip
+            </button>
+            <button role="radio" aria-checked={rim.recess !== undefined} className={rim.recess !== undefined ? 'on' : ''} onClick={() => rim.recess === undefined && set('rim', { ...rim, recess: rim.size })}>
+              Custom depth
+            </button>
+          </div>
+          {rim.recess !== undefined && (
+            <NumberField
+              label="Recess depth"
+              value={rim.recess}
+              onChange={(v) => set('rim', { ...rim, recess: v })}
+              min={0.2}
+              max={6}
+              step={0.1}
+              hint="How far up the recess under the walls goes. Deeper than the lip gives the lip room to spare; shallower leaves a gap between stacked boxes. Limited by the floor thickness."
+            />
+          )}
+          <NumberField label="Fit clearance" value={rim.clearance} onChange={(v) => set('rim', { ...rim, clearance: v })} min={0} max={0.6} step={0.05} hint="Gap between tongue and groove. 0.2 suits most FDM printers; raise it if boxes bind." />
+        </>
       )}
 
       <div className="subhead">Printer bed</div>

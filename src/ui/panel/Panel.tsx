@@ -76,7 +76,7 @@ export function Panel() {
       p.lid.mode === 'none'
         ? 'No lid'
         : [p.lid.mode === 'hinged' ? 'Hinged' : 'Friction fit', p.lid.latch.mode !== 'none' && 'latches', p.lid.magnet.mode !== 'none' && 'magnets'].filter(Boolean).join(', '),
-    rim: `${p.rim.style[0].toUpperCase()}${p.rim.style.slice(1)} rim, ${p.printer.bedX}×${p.printer.bedY} bed`,
+    rim: `${p.rim.style === 'lip' ? `Stack lip ${mm(p.rim.size)}${p.rim.recess !== undefined ? `, recess ${mm(p.rim.recess)}` : ''} mm` : `${p.rim.style[0].toUpperCase()}${p.rim.style.slice(1)} rim`}, ${p.printer.bedX}×${p.printer.bedY} bed`,
     corners: `${mm(p.wallThickness)} mm walls, ${mm(p.cornerRadius)} mm corners`,
   };
   const sec = (id: keyof typeof sums, title: string) => ({ id, title, icon: id as IconName, summary: sums[id], open: openId === id, onToggle: toggle });

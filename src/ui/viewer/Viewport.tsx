@@ -224,7 +224,10 @@ function DetailDims({ m, chainZ }: { m: Measurements; chainZ: number }) {
           Divider {dv.max - dv.min < 0.05 ? mm(dv.max) : `${num(dv.min)}–${mm(dv.max)}`}
         </DimLabel>
       )}
-      <DimLabel minor at={[hw + 4, -hd - 4, 0]}>Wall {num(m.wall)} · Floor {mm(m.floor)}</DimLabel>
+      <DimLabel minor at={[hw + 4, -hd - 4, 0]}>
+        Wall {num(m.wall)} · Floor {num(m.floor)}
+        {m.lip && <> · Lip {num(m.lip.height)} · Recess {num(m.lip.recess)}</>} mm
+      </DimLabel>
     </>
   );
 }

@@ -473,6 +473,61 @@ describe('stacking lip', () => {
     const thin = derive(make({ ...stackBase, floorThickness: 0.6, rim: lip(0.2) }));
     expect(thin.rim.style).toBe('flat');
   });
+
+  describe('separate recess depth', () => {
+    const rim = (size: number, recess?: number): BoxParams['rim'] => ({ style: 'lip', size, clearance: 0.2, recess });
+
+    it('a recess equal to the lip builds the same box as leaving it unset', () => {
+      const linked = buildBox(m, make({ ...stackBase, rim: rim(1.5) }));
+      const same = buildBox(m, make({ ...stackBase, rim: rim(1.5, 1.5) }));
+      expect(same.stats.volume).toBeCloseTo(linked.stats.volume, 6);
+      expect(same.dims.lip).toEqual({ height: 1.5, recess: 1.5 });
+    });
+
+    it('a deeper recess: boxes still sit wall on wall, and the lip has room to spare', () => {
+      const p = make({ ...stackBase, rim: rim(1, 1.5) });
+      const r = buildBox(m, p);
+      expect(r.stats.genus).toBe(0);
+      expect(r.stats.outer.h).toBeCloseTo(30 + 1, 3);
+      expect(r.warnings.map((w) => w.id)).not.toContain('lip-gap');
+      const lower = toManifold(p);
+      expect(m.Manifold.intersection(lower, toManifold(p).translate([0, 0, 30])).volume()).toBeLessThan(0.5);
+      // Lowering it 0.3 mm runs the outer half of the walls into each other: it rests on the wall, not the lip.
+      expect(m.Manifold.intersection(lower, toManifold(p).translate([0, 0, 29.7])).volume()).toBeGreaterThan(5);
+      // Still pinned sideways by the lip.
+      expect(m.Manifold.intersection(lower, toManifold(p).translate([1, 0, 30])).volume()).toBeGreaterThan(0.5);
+    });
+
+    it('a shallower recess: the upper box rests on the lip, leaving a gap, with a warning', () => {
+      const p = make({ ...stackBase, rim: rim(1.5, 1) });
+      const r = buildBox(m, p);
+      expect(r.stats.genus).toBe(0);
+      expect(r.warnings.map((w) => w.id)).toContain('lip-gap');
+      const lower = toManifold(p);
+      // Wall on wall would push the 1.5 mm lip into a 1 mm recess.
+      expect(m.Manifold.intersection(lower, toManifold(p).translate([0, 0, 30])).volume()).toBeGreaterThan(5);
+      // 0.5 mm higher it sits on the lip without interference.
+      expect(m.Manifold.intersection(lower, toManifold(p).translate([0, 0, 30.5])).volume()).toBeLessThan(0.5);
+    });
+
+    it('with its own recess, only the recess is limited by the floor', () => {
+      const d = derive(make({ ...stackBase, floorThickness: 1.5, rim: rim(3, 3) }));
+      expect(d.rim.size).toBe(3);
+      expect(d.rim.recess).toBeCloseTo(1.1, 9);
+      const ids = d.warnings.map((w) => w.id);
+      expect(ids).toContain('recess-clamped');
+      expect(ids).toContain('lip-gap');
+      expect(ids).not.toContain('rim-clamped');
+    });
+
+    it('a lid takes the lip height, not the recess depth', () => {
+      const d = derive(make({ ...stackBase, rim: rim(2.5, 1.2), lid: { ...DEFAULT_PARAMS.lid, mode: 'friction', thickness: 2 } }));
+      expect(d.lid.lip).toMatchObject({ height: 2.5 });
+      expect(d.lid.thickness).toBeCloseTo(2.5 + 0.8, 9);
+      const r = buildBox(m, make({ ...stackBase, rim: rim(2.5, 1.2), lid: { ...DEFAULT_PARAMS.lid, mode: 'friction', thickness: 2 } }));
+      expect(r.stats.closedHeight).toBeCloseTo(30 + 2.5 + 0.8, 3);
+    });
+  });
 });
 
 describe('design presets', () => {

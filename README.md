@@ -22,7 +22,7 @@ Most box generators give you a rectangle with a height. Boxsmith lets every wall
 | Walls | Flat, sloped or auto-blended heights per wall; linear, smooth or stepped corners |
 | Dividers | Count or drag-to-place, follow / fixed / percent height, merged compartments and partial dividers |
 | Lids | Friction or hinged, snap latches, magnets, stacking-lip grooves |
-| Rims | Flat, rounded, chamfer, bead, stacking lip |
+| Rims | Flat, rounded, chamfer, bead, stacking lip (lip height and the recess underneath can be set separately) |
 | Export | Binary STL, or 3MF with box and lid as separate objects, centred on your bed. The 3MF also carries the design settings, so Open can rebuild the box from it |
 | Open in slicer | Optional "Open in Bambu Studio" split button, with OrcaSlicer and PrusaSlicer in the dropdown. Uploads a copy for 5 minutes via [`worker-share/`](worker-share/README.md); hidden unless configured |
 | Workflow | Undo/redo, autosave, shareable link, save/load JSON, reopen a 3MF exported from Boxsmith, design presets |
