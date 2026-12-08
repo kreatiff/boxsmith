@@ -1,27 +1,50 @@
 import { z } from 'zod';
 import { parseParams, type BoxParams } from './schema';
 
-/** Format 1 = a single box (`{ app, format: 1, params }` in 3MF design.json). Format 2 = a project. */
+/**
+ * Format 1 = a single box (`{ app, format: 1, params }` in 3MF design.json). Format 2 = a project.
+ * Bump this whenever fields are added: parseProject refuses newer formats so an old client never
+ * loads (and autosaves) a stripped copy of a newer document.
+ */
 export const PROJECT_FORMAT = 2;
 export const MAX_BOXES = 50;
+export const PROJECT_NAME_MAX = 120;
+export const BOX_NAME_MAX = 80;
+export const MAX_QUANTITY = 99;
 
-export const newBoxId = () => crypto.randomUUID().slice(0, 8);
+/** 8 lowercase hex chars. Avoids crypto.randomUUID, which is missing outside secure contexts (http over LAN). */
+export const newBoxId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(4)), (n) => n.toString(16).padStart(2, '0')).join('');
+
+/** Trim, cut to `max` (not replace), and fall back only when nothing is left or the value is not a string. */
+const nameField = (max: number, fallback: string) =>
+  z
+    .string()
+    .transform((s) => s.trim().slice(0, max))
+    .pipe(z.string().min(1))
+    .catch(fallback);
 
 export const ProjectBoxSchema = z.object({
   id: z.string().regex(/^[\w-]{1,40}$/).catch(() => newBoxId()),
-  name: z.string().trim().min(1).max(80).catch('Box'),
+  name: nameField(BOX_NAME_MAX, 'Box'),
   /** How many to print. */
-  quantity: z.number().int().min(1).max(99).catch(1),
-  /** Box design; bad fields fall back to defaults one by one (see parseParams). */
-  params: z.unknown().transform((v) => parseParams(v)),
+  quantity: z.number().int().min(1).max(MAX_QUANTITY).catch(1),
+  /** Box design; bad fields fall back to defaults one by one (see parseParams). Optional: missing = defaults. */
+  params: z.unknown().optional().transform((v) => parseParams(v)),
 });
 
+/**
+ * Shape of a project. Untrusted input must go through parseProject: it drops junk boxes and makes ids
+ * unique, which this schema alone does neither.
+ */
 export const ProjectSchema = z.object({
   app: z.literal('boxsmith').catch('boxsmith'),
   format: z.literal(PROJECT_FORMAT).catch(PROJECT_FORMAT),
-  name: z.string().trim().min(1).max(120).catch('Untitled project'),
+  name: nameField(PROJECT_NAME_MAX, 'Untitled project'),
   boxes: z.array(ProjectBoxSchema).min(1).max(MAX_BOXES),
 });
+
+const ProjectHeaderSchema = ProjectSchema.omit({ boxes: true });
 
 export type Project = z.infer<typeof ProjectSchema>;
 export type ProjectBox = Project['boxes'][number];
@@ -34,22 +57,29 @@ const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'obj
 
 /**
  * Parse untrusted input (autosave, file, link, database row). Accepts a project, a format-1 design.json or bare
- * box params. Entries in `boxes` that are not objects are dropped; bad fields are repaired. Null = nothing usable.
+ * box params. Entries in `boxes` that are not objects are dropped; bad fields are repaired. Null = nothing usable
+ * (including documents from a newer format, and input so malformed that parsing throws).
  */
 export function parseProject(input: unknown): Project | null {
-  if (!isObject(input)) return null;
-  if (input.format === 1 && 'params' in input) return projectFromParams(parseParams(input.params));
-  if (!('boxes' in input)) return projectFromParams(parseParams(input));
-  const boxes = (Array.isArray(input.boxes) ? input.boxes : []).slice(0, MAX_BOXES).flatMap((b) => {
-    const r = ProjectBoxSchema.safeParse(b);
-    return r.success ? [r.data] : [];
-  });
-  if (!boxes.length) return null;
-  const project = ProjectSchema.parse({ ...input, boxes });
-  const seen = new Set<string>();
-  for (const b of project.boxes) {
-    while (seen.has(b.id)) b.id = newBoxId();
-    seen.add(b.id);
+  try {
+    if (!isObject(input)) return null;
+    // Newer documents may carry fields we would strip; refuse rather than let an autosave downgrade them.
+    if (typeof input.format === 'number' && input.format > PROJECT_FORMAT) return null;
+    if (input.format === 1 && Object.hasOwn(input, 'params')) return projectFromParams(parseParams(input.params));
+    if (!Object.hasOwn(input, 'boxes')) return projectFromParams(parseParams(input));
+    const boxes = (Array.isArray(input.boxes) ? input.boxes : []).slice(0, MAX_BOXES).flatMap((b) => {
+      const r = ProjectBoxSchema.safeParse(b);
+      return r.success ? [r.data] : [];
+    });
+    if (!boxes.length) return null;
+    const seen = new Set<string>();
+    for (const b of boxes) {
+      while (seen.has(b.id)) b.id = newBoxId();
+      seen.add(b.id);
+    }
+    const project: Project = { ...ProjectHeaderSchema.parse(input), boxes };
+    return project;
+  } catch {
+    return null;
   }
-  return project;
 }

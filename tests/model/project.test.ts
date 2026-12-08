@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_PARAMS } from '../../src/model/schema';
-import { parseProject, projectFromParams, PROJECT_FORMAT } from '../../src/model/project';
+import {
+  BOX_NAME_MAX,
+  MAX_BOXES,
+  PROJECT_FORMAT,
+  PROJECT_NAME_MAX,
+  parseProject,
+  projectFromParams,
+} from '../../src/model/project';
 
 describe('parseProject', () => {
   it('round-trips a project', () => {
@@ -31,14 +38,70 @@ describe('parseProject', () => {
     expect(p.boxes[0].params.width).toBe(DEFAULT_PARAMS.width);
   });
 
-  it('gives each box a unique id', () => {
+  it('gives each box a unique id and keeps the first', () => {
     const p = parseProject({ boxes: [{ id: 'x', params: {} }, { id: 'x', params: {} }] })!;
     expect(new Set(p.boxes.map((b) => b.id)).size).toBe(2);
+    expect(p.boxes[0].id).toBe('x');
   });
 
   it('returns null for non-objects and for projects without usable boxes', () => {
     expect(parseProject(null)).toBeNull();
     expect(parseProject([1, 2])).toBeNull();
     expect(parseProject({ boxes: [] })).toBeNull();
+  });
+
+  it('keeps a box without params and gives it the defaults', () => {
+    const p = parseProject({ boxes: [{ id: 'a' }] })!;
+    expect(p.boxes).toHaveLength(1);
+    expect(p.boxes[0].params).toEqual(DEFAULT_PARAMS);
+  });
+
+  it('replaces invalid or missing ids', () => {
+    const p = parseProject({ boxes: [{ id: '../x', params: {} }, { id: 7, params: {} }, { params: {} }] })!;
+    expect(p.boxes).toHaveLength(3);
+    for (const b of p.boxes) expect(b.id).toMatch(/^[\w-]{1,40}$/);
+    expect(new Set(p.boxes.map((b) => b.id)).size).toBe(3);
+  });
+
+  it('does not mutate its input', () => {
+    const input = { name: 'A', boxes: [{ id: 'x', quantity: 500, params: { width: 'wide' } }, { id: 'x' }] };
+    const before = structuredClone(input);
+    parseProject(input);
+    expect(input).toEqual(before);
+  });
+
+  it('caps the number of boxes', () => {
+    const boxes = Array.from({ length: 60 }, (_, i) => ({ id: `b${i}`, params: {} }));
+    expect(parseProject({ boxes })!.boxes).toHaveLength(MAX_BOXES);
+  });
+
+  it('returns null when boxes is not an array', () => {
+    expect(parseProject({ boxes: { length: 3 } })).toBeNull();
+  });
+
+  it('refuses documents from a newer format instead of stripping them', () => {
+    expect(parseProject({ format: PROJECT_FORMAT + 1, boxes: [{ id: 'a', params: {} }] })).toBeNull();
+    expect(parseProject({ app: 'boxsmith', format: 3, items: [] })).toBeNull();
+  });
+
+  it('cuts long names and trims, falling back only when nothing is left', () => {
+    const p = parseProject({
+      name: 'x'.repeat(130),
+      boxes: [
+        { id: 'a', name: '  Tray  ', params: {} },
+        { id: 'b', name: '   ', params: {} },
+        { id: 'c', name: 'y'.repeat(200), params: {} },
+      ],
+    })!;
+    expect(p.name).toHaveLength(PROJECT_NAME_MAX);
+    expect(p.boxes[0].name).toBe('Tray');
+    expect(p.boxes[1].name).toBe('Box');
+    expect(p.boxes[2].name).toHaveLength(BOX_NAME_MAX);
+  });
+
+  it('returns null instead of throwing on absurdly deep params', () => {
+    let o: unknown = {};
+    for (let i = 0; i < 100_000; i++) o = { a: o };
+    expect(parseProject({ boxes: [{ id: 'a', params: o }] })).toBeNull();
   });
 });
