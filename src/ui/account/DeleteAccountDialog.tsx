@@ -4,6 +4,7 @@ import { useAuthStore } from '../../store/useAuthStore';
 
 export function DeleteAccountDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   const userEmail = useAuthStore((s) => s.user?.email ?? null);
+  const showPassword = useAuthStore((s) => s.emailEnabled || s.signUpEnabled);
   const [password, setPassword] = useState('');
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -92,16 +93,18 @@ export function DeleteAccountDialog({ open, onClose }: { open: boolean; onClose:
         )}
 
         <form className="auth-form" onSubmit={handleSubmit}>
-          <label className="auth-field">
-            <span>Password (if you use one)</span>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-              disabled={busy}
-            />
-          </label>
+          {showPassword && (
+            <label className="auth-field">
+              <span>Password (if you use one)</span>
+              <input
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                autoComplete="current-password"
+                disabled={busy}
+              />
+            </label>
+          )}
 
           <label className="auth-check">
             <input type="checkbox" checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} disabled={busy} />

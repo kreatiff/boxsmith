@@ -21,7 +21,11 @@ function safeAvatarUrl(raw: unknown): string | null {
 export function AccountMenu() {
   const user = useAuthStore((s) => s.user);
   const status = useAuthStore((s) => s.status);
+  const emailEnabled = useAuthStore((s) => s.emailEnabled);
+  const signUpEnabled = useAuthStore((s) => s.signUpEnabled);
+  const loadCapabilities = useAuthStore((s) => s.loadCapabilities);
   const signOut = useAuthStore((s) => s.signOut);
+  const showPassword = emailEnabled || signUpEnabled;
   /** Sign-in asked for by the app (a cloud project's page, or a session that ran out). */
   const signInRequest = useSyncStore((s) => s.signIn);
 
@@ -52,7 +56,8 @@ export function AccountMenu() {
 
   useEffect(() => {
     if (!user) setMenuOpen(false);
-  }, [user]);
+    else void loadCapabilities();
+  }, [user, loadCapabilities]);
 
   const closeSignInDialog = useCallback(() => {
     setSignInOpen(false);
@@ -114,16 +119,18 @@ export function AccountMenu() {
               >
                 {exporting ? 'Exporting projects…' : 'Download all projects'}
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setChangePasswordOpen(true);
-                }}
-              >
-                Change password
-              </button>
+              {showPassword && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setChangePasswordOpen(true);
+                  }}
+                >
+                  Change password
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
