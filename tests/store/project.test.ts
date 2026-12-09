@@ -659,4 +659,36 @@ describe('cloud project copies', () => {
     expect(s.projectKey()).toBe(PROJECT_AUTOSAVE_KEY);
     expect(s.useProjectStore.getState().project).toEqual(local);
   });
+
+  it('activates a requested box on project open via selectBoxOnOpen and reads local project snapshot', async () => {
+    const multiLocal = handMade([
+      { id: 'l1', params: { ...DEFAULT_PARAMS, width: 71 } },
+      { id: 'l2', params: { ...DEFAULT_PARAMS, width: 72 } },
+    ]);
+    autosave({ project: multiLocal, activeId: 'l1' });
+    const s = await load('/');
+    expect(s.readLocalProject()).toEqual(multiLocal);
+
+    // Select a specific box inside cloud project A before navigating to it
+    s.selectBoxOnOpen(keyA, 'a2');
+    s.navigate(`/p/${A}`);
+    s.showCloudCopy(A);
+    expect(s.useProjectStore.getState().showCloudVersion(A, cloudA, 3, OWNER)).toBe(true);
+    expect(s.useProjectStore.getState().activeId).toBe('a2');
+    // Local project snapshot remains readable while viewing a cloud project
+    expect(s.readLocalProject()).toEqual(multiLocal);
+
+    // Select a specific box inside the local project before navigating back
+    s.selectBoxOnOpen(PROJECT_AUTOSAVE_KEY, 'l2');
+    s.navigate('/');
+    expect(s.useProjectStore.getState().activeId).toBe('l2');
+    expect(s.useBoxStore.getState().params.width).toBe(72);
+
+    // Unknown box id falls back cleanly to the first box on cloud load
+    s.selectBoxOnOpen(keyB, 'missing-id');
+    s.navigate(`/p/${B}`);
+    s.showCloudCopy(B);
+    expect(s.useProjectStore.getState().showCloudVersion(B, cloudB, 1, OWNER)).toBe(true);
+    expect(s.useProjectStore.getState().activeId).toBe('b1');
+  });
 });

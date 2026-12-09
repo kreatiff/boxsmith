@@ -1,12 +1,11 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { copySharedProject, useSyncStore } from '../../cloud/sync';
-import { BOX_NAME_MAX, MAX_BOXES, MAX_QUANTITY, PROJECT_NAME_MAX } from '../../model/project';
+import { BOX_NAME_MAX, MAX_QUANTITY, PROJECT_NAME_MAX } from '../../model/project';
 import { navigate } from '../../router';
+import { useExplorerStore } from '../../store/useExplorerStore';
 import { useProjectStore } from '../../store/useProjectStore';
 import { useViewStore } from '../../store/useViewStore';
 import { SaveStatus } from './SaveStatus';
-
-type OpenMenu = 'box' | 'add' | null;
 
 export function ProjectBar() {
   const project = useProjectStore((s) => s.project);
@@ -14,125 +13,51 @@ export function ProjectBar() {
   const notice = useProjectStore((s) => s.notice);
   const dismissNotice = useProjectStore((s) => s.dismissNotice);
   const setName = useProjectStore((s) => s.setName);
-  const setActive = useProjectStore((s) => s.setActive);
-  const addBox = useProjectStore((s) => s.addBox);
-  const removeBox = useProjectStore((s) => s.removeBox);
   const renameBox = useProjectStore((s) => s.renameBox);
   const setQuantity = useProjectStore((s) => s.setQuantity);
   const shared = useSyncStore((s) => s.shared);
   const preview = useViewStore((s) => s.preview);
   const historyOpen = useViewStore((s) => s.historyOpen);
   const setHistoryOpen = useViewStore((s) => s.setHistoryOpen);
+  const explorerCollapsed = useExplorerStore((s) => s.collapsed);
+  const revealExplorer = useExplorerStore((s) => s.reveal);
   const syncBusy = useSyncStore((s) => s.busy);
   const syncError = useSyncStore((s) => s.error);
   const isShared = shared !== null;
   const readOnly = isShared || preview !== null;
 
   const [nameDraft, setNameDraft] = useState(project.name);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editDraft, setEditDraft] = useState('');
-  const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
-  const [alignRight, setAlignRight] = useState(false);
+  const [editingBox, setEditingBox] = useState(false);
+  const [boxDraft, setBoxDraft] = useState('');
+  const boxInputRef = useRef<HTMLInputElement>(null);
 
-  const barRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const tabRefs = useRef(new Map<string, HTMLButtonElement>());
-  const editInputRef = useRef<HTMLInputElement>(null);
+  const activeIndex = Math.max(
+    0,
+    project.boxes.findIndex((b) => b.id === activeId),
+  );
+  const activeBox = project.boxes[activeIndex] ?? project.boxes[0];
 
   useEffect(() => {
     setNameDraft(project.name);
   }, [project.name]);
 
   useEffect(() => {
-    if (!editingId) return;
-    editInputRef.current?.focus();
-    editInputRef.current?.select();
-  }, [editingId]);
-
-  useEffect(() => {
-    if (!openMenu) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (!menuRef.current?.contains(e.target as Node)) setOpenMenu(null);
-    };
-    const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMenu(null);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [openMenu]);
-
-  useEffect(() => {
-    setOpenMenu(null);
+    setEditingBox(false);
   }, [activeId]);
 
   useEffect(() => {
-    if (editingId && !project.boxes.some((b) => b.id === editingId)) {
-      setEditingId(null);
-    }
-  }, [editingId, project.boxes]);
+    if (!editingBox) return;
+    boxInputRef.current?.focus();
+    boxInputRef.current?.select();
+  }, [editingBox]);
 
-  const startRename = (id: string, currentName: string) => {
-    setOpenMenu(null);
-    setEditDraft(currentName);
-    setEditingId(id);
+  const commitBoxRename = () => {
+    if (activeBox) renameBox(activeBox.id, boxDraft);
+    setEditingBox(false);
   };
-
-  const commitRename = (id: string) => {
-    renameBox(id, editDraft);
-    setEditingId(null);
-  };
-
-  const toggleMenu = (kind: Exclude<OpenMenu, null>, trigger: HTMLElement) => {
-    if (openMenu === kind) {
-      setOpenMenu(null);
-      return;
-    }
-    const barRect = barRef.current?.getBoundingClientRect();
-    const triggerRect = trigger.getBoundingClientRect();
-    if (barRect) {
-      const mid = barRect.left + barRect.width / 2;
-      setAlignRight(triggerRect.left + triggerRect.width / 2 > mid);
-    } else {
-      setAlignRight(false);
-    }
-    setOpenMenu(kind);
-  };
-
-  const onTabKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
-    const boxes = project.boxes;
-    let nextIndex: number | null = null;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') nextIndex = (index + 1) % boxes.length;
-    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') nextIndex = (index - 1 + boxes.length) % boxes.length;
-    else if (e.key === 'Home') nextIndex = 0;
-    else if (e.key === 'End') nextIndex = boxes.length - 1;
-    else if (e.key === 'F2') {
-      if (readOnly) return;
-      e.preventDefault();
-      startRename(boxes[index].id, boxes[index].name);
-      return;
-    } else if (e.key === 'Delete' || e.key === 'Backspace') {
-      if (!readOnly && boxes.length > 1) {
-        e.preventDefault();
-        if (confirm(`Delete "${boxes[index].name}"?`)) removeBox(boxes[index].id);
-      }
-      return;
-    }
-    if (nextIndex !== null) {
-      e.preventDefault();
-      const target = boxes[nextIndex];
-      setActive(target.id);
-      tabRefs.current.get(target.id)?.focus();
-    }
-  };
-
-  const atLimit = project.boxes.length >= MAX_BOXES;
 
   return (
-    <div className="projectbar" ref={barRef}>
+    <div className="projectbar">
       {isShared && (
         <div className="shared-banner" role="status">
           <div className="shared-banner-head">
@@ -199,163 +124,100 @@ export function ProjectBar() {
         )}
       </div>
       {!isShared && <SaveStatus />}
-      <div role="tablist" aria-label="Boxes in this project" className="box-chips">
-        {project.boxes.map((b, i) => {
-          const isActive = b.id === activeId;
-          const isEditing = editingId === b.id;
-          return (
-            <div key={b.id} className={`box-chip-wrap${isActive ? ' active' : ''}`} ref={isActive && openMenu === 'box' ? menuRef : undefined}>
-              {isEditing ? (
-                <input
-                  ref={editInputRef}
-                  className="box-chip-input"
-                  aria-label="Box name"
-                  maxLength={BOX_NAME_MAX}
-                  value={editDraft}
-                  onChange={(e) => setEditDraft(e.target.value)}
-                  onBlur={() => commitRename(b.id)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      commitRename(b.id);
-                    } else if (e.key === 'Escape') {
-                      e.preventDefault();
-                      setEditingId(null);
-                    }
-                  }}
-                />
-              ) : (
-                <>
-                  <button
-                    ref={(el) => {
-                      if (el) tabRefs.current.set(b.id, el);
-                      else tabRefs.current.delete(b.id);
-                    }}
-                    type="button"
-                    role="tab"
-                    aria-selected={isActive}
-                    tabIndex={isActive ? 0 : -1}
-                    className={`box-chip${readOnly ? ' readonly' : ''}`}
-                    title={b.name}
-                    onClick={() => setActive(b.id)}
-                    onDoubleClick={() => {
-                      if (!readOnly) startRename(b.id, b.name);
-                    }}
-                    onKeyDown={(e) => onTabKeyDown(e, i)}
-                  >
-                    <span className="box-chip-label">{b.name}</span>
-                    {b.quantity > 1 && <span className="qty">×{b.quantity}</span>}
-                  </button>
-                  {isActive && !readOnly && (
-                    <button
-                      type="button"
-                      className="box-chip-more"
-                      aria-label={`Actions for ${b.name}`}
-                      aria-haspopup="menu"
-                      aria-expanded={openMenu === 'box'}
-                      onClick={(e) => toggleMenu('box', e.currentTarget)}
-                    >
-                      ⋯
-                    </button>
-                  )}
-                  {isActive && openMenu === 'box' && (
-                    <div className={`chip-menu${alignRight ? ' right' : ''}`} role="menu">
-                      <button type="button" role="menuitem" onClick={() => startRename(b.id, b.name)}>
-                        Rename
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        disabled={atLimit}
-                        onClick={() => {
-                          addBox('duplicate');
-                          setOpenMenu(null);
-                        }}
-                      >
-                        Duplicate
-                      </button>
-                      <div className="chip-menu-qty">
-                        <span>Quantity</span>
-                        <div className="chip-menu-qty-ctrl">
-                          <button
-                            type="button"
-                            aria-label="Decrease quantity"
-                            disabled={b.quantity <= 1}
-                            onClick={() => setQuantity(b.id, b.quantity - 1)}
-                          >
-                            −
-                          </button>
-                          <span>{b.quantity}</span>
-                          <button
-                            type="button"
-                            aria-label="Increase quantity"
-                            disabled={b.quantity >= MAX_QUANTITY}
-                            onClick={() => setQuantity(b.id, b.quantity + 1)}
-                          >
-                            +
-                          </button>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="chip-menu-danger"
-                        disabled={project.boxes.length <= 1}
-                        onClick={() => {
-                          setOpenMenu(null);
-                          if (confirm(`Delete "${b.name}"?`)) removeBox(b.id);
-                        }}
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  )}
-                </>
-              )}
+      {activeBox && (
+        <div className="active-box-card">
+          <div className="active-box-row">
+            <svg className="active-box-icon" viewBox="0 0 16 16" aria-hidden>
+              <path
+                d="M2.4 5.5 8 2.7l5.6 2.8v5L8 13.3l-5.6-2.8v-5Zm0 0L8 8.3l5.6-2.8M8 8.3v5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.4"
+                strokeLinejoin="round"
+              />
+            </svg>
+            {editingBox ? (
+              <input
+                ref={boxInputRef}
+                className="active-box-input"
+                aria-label="Box name"
+                maxLength={BOX_NAME_MAX}
+                value={boxDraft}
+                onChange={(e) => setBoxDraft(e.target.value)}
+                onBlur={commitBoxRename}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitBoxRename();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setEditingBox(false);
+                  }
+                }}
+              />
+            ) : (
+              <span
+                className="active-box-name"
+                title={readOnly ? activeBox.name : `${activeBox.name} (double-click to rename)`}
+                onDoubleClick={() => {
+                  if (readOnly) return;
+                  setBoxDraft(activeBox.name);
+                  setEditingBox(true);
+                }}
+              >
+                {activeBox.name}
+              </span>
+            )}
+            {project.boxes.length > 1 && (
+              <span className="active-box-index">
+                {activeIndex + 1}/{project.boxes.length}
+              </span>
+            )}
+            {explorerCollapsed && (
+              <button
+                type="button"
+                className="ghost active-box-files-btn"
+                title="Show Projects & Boxes panel"
+                onClick={revealExplorer}
+              >
+                Files
+              </button>
+            )}
+          </div>
+          <div
+            className="active-box-copies"
+            title="Number of copies laid out on the build plate when exporting 3MF or opening in your slicer."
+          >
+            <div className="active-box-copies-label">
+              <span>Print copies</span>
+              {activeBox.quantity > 1 && <span className="active-box-copies-hint">in 3MF / slicer</span>}
             </div>
-          );
-        })}
-        {!readOnly && (
-          <div className="add-box-wrap" ref={openMenu === 'add' ? menuRef : undefined}>
-            <button
-              type="button"
-              className="add-box-btn"
-              aria-label="Add a box"
-              aria-haspopup="menu"
-              aria-expanded={openMenu === 'add'}
-              disabled={atLimit}
-              title={atLimit ? `Maximum ${MAX_BOXES} boxes per project` : 'Add a box'}
-              onClick={(e) => toggleMenu('add', e.currentTarget)}
-            >
-              +
-            </button>
-            {openMenu === 'add' && (
-              <div className={`chip-menu${alignRight ? ' right' : ''}`} role="menu">
+            {readOnly ? (
+              <span className="active-box-copies-readonly">{activeBox.quantity}</span>
+            ) : (
+              <div className="copies-stepper">
                 <button
                   type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    addBox('blank');
-                    setOpenMenu(null);
-                  }}
+                  aria-label="Decrease print copies"
+                  disabled={activeBox.quantity <= 1}
+                  onClick={() => setQuantity(activeBox.id, activeBox.quantity - 1)}
                 >
-                  Blank box
+                  −
                 </button>
+                <span>{activeBox.quantity}</span>
                 <button
                   type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    addBox('duplicate');
-                    setOpenMenu(null);
-                  }}
+                  aria-label="Increase print copies"
+                  disabled={activeBox.quantity >= MAX_QUANTITY}
+                  onClick={() => setQuantity(activeBox.id, activeBox.quantity + 1)}
                 >
-                  Duplicate this box
+                  +
                 </button>
               </div>
             )}
           </div>
-        )}
-      </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -77,6 +77,17 @@ type Persisted = Pick<ProjectStore, 'project' | 'activeId' | 'openedFromLink' | 
 /** Undo history of boxes that are not in the editor. In memory only. */
 const parked = new Map<string, UndoHistory>();
 
+/**
+ * Box to activate once the project stored under `key` finishes opening (used when clicking a box inside an
+ * inactive project folder in the file manager).
+ */
+let pendingBox: { key: string; boxId: string } | null = null;
+
+/** Request that `boxId` becomes active when switching to `key` (local autosave key or cloud project key). */
+export function selectBoxOnOpen(key: string, boxId: string): void {
+  pendingBox = { key, boxId };
+}
+
 /** The printer is project-wide: undo steps a box kept while out of the editor must not bring an old printer back. */
 function onPrinter(history: UndoHistory, printer: Printer): UndoHistory {
   const fix = (p: BoxParams) => (p.printer === printer ? p : { ...p, printer });
@@ -191,6 +202,7 @@ export const useProjectStore = create<ProjectStore>()(
         dismissNotice: () => set({ notice: null }),
         setName: (name) => edit({ ...get().project, name: cutName(name, PROJECT_NAME_MAX) || 'Untitled project' }),
         addBox: (mode) => {
+          pendingBox = null;
           // parseProject keeps only MAX_BOXES on reload, so never let the project grow past it.
           if (get().project.boxes.length >= MAX_BOXES) return;
           const editing = useBoxStore.getState().params;
@@ -205,6 +217,7 @@ export const useProjectStore = create<ProjectStore>()(
           get().setActive(box.id);
         },
         addBoxWithParams: (params, name) => {
+          pendingBox = null;
           if (get().project.boxes.length >= MAX_BOXES) return;
           const cleanName = cutName(name, BOX_NAME_MAX) || `Box ${get().project.boxes.length + 1}`;
           const box: ProjectBox = {
@@ -231,6 +244,7 @@ export const useProjectStore = create<ProjectStore>()(
           edit(mapBoxes(get().project, (b) => b.map((x) => (x.id === id ? { ...x, quantity: Math.min(MAX_QUANTITY, Math.max(1, Math.round(q))) } : x))));
         },
         setActive: (id) => {
+          pendingBox = null;
           const { activeId, project } = get();
           const box = project.boxes.find((b) => b.id === id);
           if (!box || id === activeId) return;
@@ -240,6 +254,7 @@ export const useProjectStore = create<ProjectStore>()(
           parked.delete(id);
         },
         openProject: (p, opts) => {
+          pendingBox = null;
           if (!p.boxes.length) return;
           parked.clear();
           const isLocal = get().cloud === null && storeKey === PROJECT_AUTOSAVE_KEY;
@@ -255,7 +270,10 @@ export const useProjectStore = create<ProjectStore>()(
         showCloudVersion: (id, p, revision, ownerId) => {
           if (storeKey !== cloudProjectKey(id) || !p.boxes.length) return false;
           parked.clear();
-          const activeId = p.boxes.some((b) => b.id === get().activeId) ? get().activeId : p.boxes[0].id;
+          const key = cloudProjectKey(id);
+          const wanted = pendingBox?.key === key ? pendingBox.boxId : get().activeId;
+          if (pendingBox?.key === key) pendingBox = null;
+          const activeId = p.boxes.some((b) => b.id === wanted) ? wanted : p.boxes[0].id;
           const cloud = { id, revision, savedAt: new Date().toISOString(), ownerId };
           set({ project: p, activeId, openedFromLink: false, cloud, dirty: false, localId: null });
           showActiveBox();
@@ -334,11 +352,30 @@ function showActiveBox() {
  */
 export function switchProjectKey(key: string): void {
   if (key === storeKey) return;
+  if (pendingBox && key !== HELD_PROJECT_KEY && pendingBox.key !== key) {
+    pendingBox = null;
+  }
   storeKey = key;
   useProjectStore.persist.setOptions({ name: key });
   void useProjectStore.persist.rehydrate();
   parked.clear();
+  if (pendingBox?.key === key) {
+    const targetBoxId = pendingBox.boxId;
+    if (useProjectStore.getState().project.boxes.some((b) => b.id === targetBoxId)) {
+      useProjectStore.setState({ activeId: targetBoxId });
+    }
+    if (key === PROJECT_AUTOSAVE_KEY) pendingBox = null;
+  }
   showActiveBox();
+}
+
+/** Read the local device project (either live from store when on `/` or from localStorage). */
+export function readLocalProject(): Project | null {
+  if (storeKey === PROJECT_AUTOSAVE_KEY) {
+    return useProjectStore.getState().project;
+  }
+  const saved = (storage.getItem(PROJECT_AUTOSAVE_KEY) as { state?: { project?: unknown } } | null)?.state;
+  return parseProject(saved?.project);
 }
 
 /**

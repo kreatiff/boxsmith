@@ -26,3 +26,6 @@ export const cloudIdFromKey = (key: string): string | null => CLOUD_PROJECT_KEY.
  * copy. Never stored: reads find nothing and writes go nowhere, so the editor holds a stand-in meanwhile.
  */
 export const HELD_PROJECT_KEY = 'boxsmith:project:held';
+
+/** Persisted layout state (docked/floating, collapsed, size, position) for the project/boxes file manager. */
+export const EXPLORER_LAYOUT_KEY = 'boxsmith:explorer:v1';

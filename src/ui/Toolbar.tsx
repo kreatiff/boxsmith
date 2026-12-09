@@ -7,7 +7,7 @@ import { DESIGN_PRESETS } from '../model/presets';
 import { projectShareUrl } from '../model/urlState';
 import { currentRoute, navigate } from '../router';
 import { encodeStl } from '../export/stl';
-import { centreOnBed, encodeThreeMfObjects, readThreeMfDesign } from '../export/threemf';
+import { encodeThreeMfObjects, layoutCopiesOnBed, readThreeMfDesign } from '../export/threemf';
 import { geometryWorker } from '../worker/client';
 import { useViewStore } from '../store/useViewStore';
 import { THEMES } from './themes';
@@ -16,6 +16,7 @@ import { SHARE_ENDPOINT, SLICERS, launchSlicer, uploadForSlicer, type Slicer } f
 import { OpenInSlicer } from './OpenInSlicer';
 import { AccountMenu } from './account/AccountMenu';
 import { useSyncStore } from '../cloud/sync';
+import { useExplorerStore } from '../store/useExplorerStore';
 import type { BuildResult } from '../geometry/assemble';
 
 /**
@@ -46,6 +47,8 @@ export function Toolbar() {
   const readOnly = useSyncStore((s) => s.shared !== null) || useViewStore((s) => s.preview !== null);
   const themeId = useViewStore((s) => s.themeId);
   const setView = useViewStore((s) => s.set);
+  const explorerCollapsed = useExplorerStore((s) => s.collapsed);
+  const toggleExplorer = useExplorerStore((s) => s.toggleCollapsed);
   const fileRef = useRef<HTMLInputElement>(null);
   const [toast, setToast] = useState<string | null>(null);
   const say = (m: string) => {
@@ -54,6 +57,7 @@ export function Toolbar() {
   };
 
   const activeBox = project.boxes.find((b) => b.id === activeId);
+  const activeQty = activeBox?.quantity ?? 1;
   const boxPrefix = project.boxes.length > 1 ? activeBox?.name : undefined;
 
   const [busy, setBusy] = useState(false);
@@ -74,8 +78,8 @@ export function Toolbar() {
     const title = exportFilename(params, '', boxPrefix).slice(0, -1);
     const objects = [{ name: title, positions: r.positions, indices: r.indices }];
     if (r.lid) objects.push({ name: `${title} lid`, positions: r.lid.positions, indices: r.lid.indices });
-    const place = centreOnBed(objects, { x: params.printer.bedX, y: params.printer.bedY });
-    return encodeThreeMfObjects(objects, { title, place, design: params });
+    const placements = layoutCopiesOnBed(objects, { x: params.printer.bedX, y: params.printer.bedY }, activeQty);
+    return encodeThreeMfObjects(objects, { title, placements, design: params });
   };
   const export3mf = () => withFresh((r) => downloadBlob(build3mf(r) as BlobPart, exportFilename(params, '3mf', boxPrefix), 'model/3mf'));
   const openInSlicer = async (slicer: Slicer) => {
@@ -204,8 +208,32 @@ export function Toolbar() {
         <button className="ghost" disabled={readOnly} onClick={() => load({ ...DEFAULT_PARAMS, printer: params.printer })} title="Reset the active box to defaults">Reset</button>
         <button className="ghost" onClick={exportStl} disabled={!result || busy}>{result?.lid ? 'Box STL' : 'STL'}</button>
         {result?.lid && <button className="ghost" onClick={exportLidStl} disabled={busy}>Lid STL</button>}
-        {SHARE_ENDPOINT && <OpenInSlicer onOpen={openInSlicer} disabled={!result || busy} />}
-        <button className="primary" onClick={export3mf} disabled={!result || busy}>Export 3MF</button>
+        {SHARE_ENDPOINT && <OpenInSlicer onOpen={openInSlicer} disabled={!result || busy} quantity={activeQty} />}
+        <button
+          className="primary"
+          onClick={export3mf}
+          disabled={!result || busy}
+          title={
+            activeQty > 1
+              ? `Export ${activeQty} print copies laid out on the build plate as 3MF`
+              : 'Export as 3MF (adjust Print copies on the active box to lay out multiple copies)'
+          }
+        >
+          {activeQty > 1 ? `Export 3MF (×${activeQty})` : 'Export 3MF'}
+        </button>
+        <button
+          type="button"
+          className={`ghost explorer-toolbar-btn${!explorerCollapsed ? ' on' : ''}`}
+          aria-label="Toggle projects panel"
+          aria-pressed={!explorerCollapsed}
+          title={explorerCollapsed ? 'Show projects panel' : 'Hide projects panel'}
+          onClick={toggleExplorer}
+        >
+          <svg viewBox="0 0 16 16" aria-hidden>
+            <rect x="2" y="2.8" width="12" height="10.4" rx="1.6" fill="none" stroke="currentColor" strokeWidth="1.4" />
+            <path d="M10 2.8v10.4" stroke="currentColor" strokeWidth="1.4" />
+          </svg>
+        </button>
         <AccountMenu />
       </div>
       {toast && <div className="toast" role="status">{toast}</div>}

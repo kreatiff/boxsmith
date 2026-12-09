@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { SLICERS, type Slicer } from '../export/openInSlicer';
 
 /** Split button: the main part opens the default slicer, the caret picks another. */
-export function OpenInSlicer({ onOpen, disabled }: { onOpen: (s: Slicer) => void; disabled: boolean }) {
+export function OpenInSlicer({ onOpen, disabled, quantity = 1 }: { onOpen: (s: Slicer) => void; disabled: boolean; quantity?: number }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const [def, ...others] = SLICERS;
@@ -31,7 +31,11 @@ export function OpenInSlicer({ onOpen, disabled }: { onOpen: (s: Slicer) => void
         className="ghost split-main"
         onClick={() => pick(def.id)}
         disabled={disabled}
-        title="Uploads a temporary copy (5 minutes) so the slicer can fetch it"
+        title={
+          quantity > 1
+            ? `Uploads a temporary 3MF with ${quantity} print copies laid out on the plate (5 minutes) so the slicer can fetch it`
+            : 'Uploads a temporary copy (5 minutes) so the slicer can fetch it'
+        }
       >
         Open in {def.label}
       </button>

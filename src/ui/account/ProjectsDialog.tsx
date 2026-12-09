@@ -15,6 +15,7 @@ import { DEFAULT_PARAMS } from '../../model/schema';
 import { currentRoute, navigate } from '../../router';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useBoxStore } from '../../store/useBoxStore';
+import { useExplorerStore } from '../../store/useExplorerStore';
 import { dropCloudCopies, seedCloudCopy, useProjectStore } from '../../store/useProjectStore';
 import { FootprintThumb } from '../project/FootprintThumb';
 
@@ -120,6 +121,7 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
       const fresh = projectFromParams({ ...DEFAULT_PARAMS, printer });
       const created = await createProject(fresh);
       seedCloudCopy(created.id, fresh, created.revision, userId, false);
+      void useExplorerStore.getState().refreshCloudProjects();
       onClose();
       navigate(`/p/${created.id}`);
     } catch (e) {
@@ -166,6 +168,7 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
       }
       const created = await createProject(imported);
       seedCloudCopy(created.id, imported, created.revision, userId, false);
+      void useExplorerStore.getState().refreshCloudProjects();
       onClose();
       navigate(`/p/${created.id}`);
     } catch (e) {
@@ -202,6 +205,7 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
       setItems((prev) =>
         prev.map((x) => (x.id === item.id ? { ...x, name: next, updatedAt: new Date().toISOString() } : x)),
       );
+      useExplorerStore.getState().patchCloudProject(item.id, { name: next });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not rename project');
     } finally {
@@ -221,6 +225,7 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
       const copyName = cutName(`${loaded.project.name} (copy)`, PROJECT_NAME_MAX) || 'Untitled project';
       await createProject({ ...loaded.project, name: copyName });
       await refresh();
+      void useExplorerStore.getState().refreshCloudProjects();
       say(`Duplicated “${item.name}”`);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not duplicate project');
@@ -236,6 +241,7 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
       const shareId = item.shareId ?? (await setSharing(item.id, true));
       if (!shareId) return;
       setItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, shareId } : x)));
+      useExplorerStore.getState().patchCloudProject(item.id, { shareId });
       const how = await copyShareLink(shareId);
       if (how === 'copied') say(`Share link copied for “${item.name}”`);
     } catch (e) {
@@ -251,6 +257,7 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
     try {
       await setSharing(item.id, false);
       setItems((prev) => prev.map((x) => (x.id === item.id ? { ...x, shareId: null } : x)));
+      useExplorerStore.getState().patchCloudProject(item.id, { shareId: null });
       say(`Stopped sharing “${item.name}”`);
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not stop sharing');
@@ -280,6 +287,7 @@ export function ProjectsDialog({ open, onClose }: { open: boolean; onClose: () =
       await deleteProject(item.id);
       if (activeCloudId === item.id) navigate('/');
       dropCloudCopies((c) => c.id === item.id);
+      useExplorerStore.getState().removeCloudProject(item.id);
       setItems((prev) => prev.filter((x) => x.id !== item.id));
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not delete project');

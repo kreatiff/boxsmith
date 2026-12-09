@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
-import { DESIGN_PATH, encodeThreeMfObjects, readThreeMfDesign } from '../../src/export/threemf';
+import { DESIGN_PATH, centreOnBed, encodeThreeMfObjects, layoutCopiesOnBed, readThreeMfDesign } from '../../src/export/threemf';
 import { DEFAULT_PARAMS, parseParams, type BoxParams } from '../../src/model/schema';
 import { DESIGN_PRESETS } from '../../src/model/presets';
 
@@ -61,5 +61,72 @@ describe('3MF design settings', () => {
     const read = readThreeMfDesign(pkg);
     expect(read.ok && read.params.lid).toEqual(DEFAULT_PARAMS.lid);
     expect(read.ok && read.params.width).toBe(140);
+  });
+});
+
+describe('3MF multi-copy plate layout', () => {
+  const boxObj = {
+    name: 'Box',
+    positions: new Float32Array([
+      -20, -15, 0,
+      20, -15, 0,
+      20, 15, 0,
+      -20, 15, 0,
+    ]),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+  };
+  const lidObj = {
+    name: 'Box lid',
+    positions: new Float32Array([
+      30, -15, 0,
+      70, -15, 0,
+      70, 15, 0,
+      30, 15, 0,
+    ]),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+  };
+
+  it('matches centreOnBed when count is 1', () => {
+    const bed = { x: 256, y: 256 };
+    expect(layoutCopiesOnBed([boxObj], bed, 1)).toEqual([centreOnBed([boxObj], bed)]);
+  });
+
+  it('lays out multiple non-overlapping copies centred on the bed', () => {
+    const bed = { x: 256, y: 256 };
+    const gap = 6;
+    const placements = layoutCopiesOnBed([boxObj], bed, 4, gap);
+    expect(placements).toHaveLength(4);
+
+    // Check pairwise non-overlap with >= gap clearance (unit is 40x30)
+    for (let i = 0; i < placements.length; i++) {
+      for (let j = i + 1; j < placements.length; j++) {
+        const dx = Math.abs(placements[i].x - placements[j].x);
+        const dy = Math.abs(placements[i].y - placements[j].y);
+        expect(dx >= 40 + gap - 1e-6 || dy >= 30 + gap - 1e-6).toBe(true);
+      }
+    }
+
+    // Also verify large count overflowing bed height keeps all 9 non-overlapping
+    const nine = layoutCopiesOnBed([boxObj], { x: 100, y: 60 }, 9, gap);
+    expect(nine).toHaveLength(9);
+    for (let i = 0; i < nine.length; i++) {
+      for (let j = i + 1; j < nine.length; j++) {
+        const dx = Math.abs(nine[i].x - nine[j].x);
+        const dy = Math.abs(nine[i].y - nine[j].y);
+        expect(dx >= 40 + gap - 1e-6 || dy >= 30 + gap - 1e-6).toBe(true);
+      }
+    }
+  });
+
+  it('emits each mesh once in <resources> and instances each placement in <build>', () => {
+    const placements = layoutCopiesOnBed([boxObj, lidObj], { x: 256, y: 256 }, 3);
+    const bytes = encodeThreeMfObjects([boxObj, lidObj], { placements, design });
+    const files = unzipSync(bytes);
+    const xml = strFromU8(files['3D/3dmodel.model']);
+
+    expect(xml.match(/<object id="/g)).toHaveLength(2);
+    expect(xml.match(/<item objectid="1"/g)).toHaveLength(3);
+    expect(xml.match(/<item objectid="2"/g)).toHaveLength(3);
+    expect(readThreeMfDesign(bytes)).toEqual({ ok: true, params: design });
   });
 });

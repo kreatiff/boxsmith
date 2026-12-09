@@ -1,11 +1,13 @@
 import { useBoxStore } from './store/useBoxStore';
 import { useSyncStore } from './cloud/sync';
+import { useExplorerStore } from './store/useExplorerStore';
 import { useViewStore } from './store/useViewStore';
 import { Panel } from './ui/panel/Panel';
 import { Viewport } from './ui/viewer/Viewport';
 import { Toolbar } from './ui/Toolbar';
 import { CloudLayer } from './ui/project/CloudLayer';
-import { useEffect } from 'react';
+import { ProjectExplorer } from './ui/project/ProjectExplorer';
+import { useEffect, type CSSProperties } from 'react';
 
 function StatusBar() {
   const build = useBoxStore((s) => s.build);
@@ -41,6 +43,9 @@ function StatusBar() {
 export function App() {
   const undo = useBoxStore((s) => s.undo);
   const redo = useBoxStore((s) => s.redo);
+  const explorerMode = useExplorerStore((s) => s.mode);
+  const explorerCollapsed = useExplorerStore((s) => s.collapsed);
+  const dockedWidth = useExplorerStore((s) => s.dockedWidth);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
@@ -54,11 +59,25 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [undo, redo]);
+
+  const appClasses = [
+    'app',
+    explorerMode === 'floating' ? 'explorer-floating' : '',
+    explorerMode === 'docked' && explorerCollapsed ? 'explorer-collapsed' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const appStyle: CSSProperties | undefined =
+    explorerMode === 'docked' && !explorerCollapsed
+      ? ({ ['--explorer-width' as string]: `${dockedWidth}px` } as CSSProperties)
+      : undefined;
+
   return (
-    <div className="app">
+    <div className={appClasses} style={appStyle}>
       <Toolbar />
       <Panel />
       <Viewport />
+      <ProjectExplorer />
       <StatusBar />
       <CloudLayer />
     </div>
