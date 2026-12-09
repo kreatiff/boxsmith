@@ -23,7 +23,10 @@ function loadTurnstile(): Promise<TurnstileApi | null> {
     const existing = document.querySelector<HTMLScriptElement>(`script[src="${SCRIPT_SRC}"]`);
     if (existing) {
       existing.addEventListener('load', () => resolve(window.turnstile ?? null), { once: true });
-      existing.addEventListener('error', () => resolve(null), { once: true });
+      existing.addEventListener('error', () => {
+        scriptPromise = null;
+        resolve(null);
+      }, { once: true });
       return;
     }
     const script = document.createElement('script');
@@ -31,7 +34,10 @@ function loadTurnstile(): Promise<TurnstileApi | null> {
     script.async = true;
     script.defer = true;
     script.onload = () => resolve(window.turnstile ?? null);
-    script.onerror = () => resolve(null);
+    script.onerror = () => {
+      scriptPromise = null;
+      resolve(null);
+    };
     document.head.appendChild(script);
   });
   return scriptPromise;

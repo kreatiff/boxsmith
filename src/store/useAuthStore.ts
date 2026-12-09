@@ -92,6 +92,25 @@ export function readResetTokenFromUrl(): string | null {
   return params.has('reset') || location.pathname.includes('reset-password') ? token : null;
 }
 
+export function readAuthErrorFromUrl(): string | null {
+  if (typeof location === 'undefined') return null;
+  const raw = new URLSearchParams(location.search).get('error');
+  if (!raw) return null;
+  switch (raw) {
+    case 'access_denied':
+      return 'Google sign-in was cancelled';
+    case 'state_mismatch':
+    case 'state_not_found':
+    case 'invalid_callback_request':
+      return 'Sign-in expired. Please try again';
+    case 'account_not_linked':
+    case 'unable_to_link_account':
+      return 'That email is already registered with another sign-in method';
+    default:
+      return 'Sign-in did not complete. Please try again';
+  }
+}
+
 /** Drop auth redirect params (`?token=`, `?reset=`, `?auth=`, `?error=`) while preserving unrelated query params and `#P=`/`#p=` hashes. */
 export function stripAuthParamsFromUrl(): void {
   if (typeof location === 'undefined' || typeof history === 'undefined') return;
@@ -113,6 +132,8 @@ type AuthStore = {
   user: AuthUser | null;
   status: AuthStatus;
   resetToken: string | null;
+  authError: string | null;
+  capabilitiesLoaded: boolean;
   googleEnabled: boolean;
   /** False when the server cannot send email: the sign-in dialog hides magic links and password resets. */
   emailEnabled: boolean;
@@ -126,6 +147,7 @@ type AuthStore = {
    */
   checkSession: () => Promise<void>;
   loadCapabilities: () => Promise<void>;
+  clearAuthError: () => void;
   signInWithGoogle: () => Promise<AuthResult>;
   sendMagicLink: (email: string, captchaToken?: string) => Promise<AuthResult>;
   signUp: (email: string, password: string, captchaToken?: string) => Promise<AuthResult>;
@@ -137,7 +159,7 @@ type AuthStore = {
   /** Permanently deletes the signed-in account and runs the after-delete cleanup hook on success. */
   deleteAccount: (password?: string) => Promise<AuthResult>;
   /** Signs out, after the before-sign-out hook (see setBeforeSignOut) agrees. */
-  signOut: () => Promise<void>;
+  signOut: () => Promise<AuthResult>;
   /** The server no longer knows this session (a 401): show the user as signed out, without the sign-out steps. */
   sessionEnded: () => void;
 };
@@ -215,6 +237,8 @@ export const useAuthStore = create<AuthStore>()((set, get) => {
     user: null,
     status: shouldInitAtStartup() ? 'unknown' : 'signed-out',
     resetToken: null,
+    authError: null,
+    capabilitiesLoaded: false,
     googleEnabled: true,
     emailEnabled: true,
     signUpEnabled: true,
@@ -226,9 +250,11 @@ export const useAuthStore = create<AuthStore>()((set, get) => {
         const token = readResetTokenFromUrl();
         if (token) {
           stripAuthParamsFromUrl();
-          set({ user: null, status: 'recovering', resetToken: token });
+          set({ user: null, status: 'recovering', resetToken: token, authError: null });
           return;
         }
+        const urlError = readAuthErrorFromUrl();
+        if (urlError) set({ authError: urlError });
 
         await get().checkSession();
       })();
@@ -259,24 +285,37 @@ export const useAuthStore = create<AuthStore>()((set, get) => {
     loadCapabilities: () => {
       if (capabilitiesPromise) return capabilitiesPromise;
       capabilitiesPromise = (async () => {
-        const res = await getCapabilities();
-        if (res.ok) {
-          set({
-            googleEnabled: res.data.google,
-            // Servers from before the flag existed always tried to send.
-            emailEnabled: res.data.email !== false,
-            signUpEnabled: res.data.signUp !== false,
-            turnstileSiteKey: res.data.turnstileSiteKey || TURNSTILE_SITE_KEY,
-          });
+        try {
+          const res = await getCapabilities();
+          if (res.ok) {
+            set({
+              capabilitiesLoaded: true,
+              googleEnabled: res.data.google,
+              // Servers from before the flag existed always tried to send.
+              emailEnabled: res.data.email !== false,
+              signUpEnabled: res.data.signUp !== false,
+              turnstileSiteKey: res.data.turnstileSiteKey || TURNSTILE_SITE_KEY,
+            });
+          } else {
+            capabilitiesPromise = null;
+          }
+        } catch {
+          capabilitiesPromise = null;
         }
       })();
       return capabilitiesPromise;
     },
 
+    clearAuthError: () => set({ authError: null }),
+
     signInWithGoogle: async () => {
-      const res = await apiSignInWithGoogle(callbackUrl('auth=1'));
+      const errorURL = `${location.origin}${returnPath ?? location.pathname}`;
+      const res = await apiSignInWithGoogle(callbackUrl('auth=1'), errorURL);
       if (!res.ok) return mapAuthError(res);
-      if (res.data.url && typeof location !== 'undefined') {
+      if (!res.data?.url) {
+        return { ok: false, message: 'Could not start Google sign-in. Please try again' };
+      }
+      if (typeof location !== 'undefined') {
         location.assign(res.data.url);
       }
       return { ok: true };
@@ -300,6 +339,7 @@ export const useAuthStore = create<AuthStore>()((set, get) => {
     signInWithPassword: async (email, password, captchaToken) => {
       const res = await signInWithEmail(email, password, callbackUrl('auth=1'), captchaToken);
       if (!res.ok) return mapAuthError(res);
+      if (!res.data?.user) return { ok: false, message: 'Unexpected server response. Please try again' };
       known(res.data.user);
       return { ok: true };
     },
@@ -337,9 +377,13 @@ export const useAuthStore = create<AuthStore>()((set, get) => {
     },
 
     signOut: async () => {
-      if (beforeSignOut && !(await beforeSignOut())) return;
-      await apiSignOut();
+      if (beforeSignOut && !(await beforeSignOut())) {
+        return { ok: false, code: 'CANCELLED', message: 'Sign-out cancelled' };
+      }
+      const res = await apiSignOut();
+      if (!res.ok && res.status !== 401) return mapAuthError(res);
       known(null);
+      return { ok: true };
     },
 
     sessionEnded: () => known(null),
@@ -359,6 +403,8 @@ export function resetAuthStoreForTests(): void {
     user: null,
     status: shouldInitAtStartup() ? 'unknown' : 'signed-out',
     resetToken: null,
+    authError: null,
+    capabilitiesLoaded: false,
     googleEnabled: true,
     emailEnabled: true,
     signUpEnabled: true,

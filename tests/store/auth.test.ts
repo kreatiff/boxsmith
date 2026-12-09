@@ -30,6 +30,7 @@ vi.mock('../../src/cloud/auth', () => ({
 
 import {
   mapAuthError,
+  readAuthErrorFromUrl,
   resetAuthStoreForTests,
   setAfterAccountDelete,
   stripAuthParamsFromUrl,
@@ -88,7 +89,7 @@ describe('mapAuthError', () => {
 
 describe('stripAuthParamsFromUrl', () => {
   it('removes auth query params while keeping unrelated query params and #P= hash', () => {
-    const { loc, replaceState } = stubBrowserUrl('https://boxsmith.1pod.top/app?foo=1&reset=1&token=abc&auth=1#P=saved');
+    const { loc, replaceState } = stubBrowserUrl('https://boxsmith.1pod.top/app?foo=1&reset=1&token=abc&auth=1&error=access_denied#P=saved');
     stripAuthParamsFromUrl();
     expect(replaceState).toHaveBeenCalledWith(null, '', '/app?foo=1#P=saved');
     expect(loc.search).toBe('?foo=1');
@@ -260,6 +261,10 @@ describe('useAuthStore', () => {
     );
 
     await useAuthStore.getState().signInWithGoogle();
+    expect(mockApi.signInWithGoogle).toHaveBeenCalledWith(
+      'https://boxsmith.1pod.top/?auth=1',
+      'https://boxsmith.1pod.top/',
+    );
     expect(assign).toHaveBeenCalledWith('https://accounts.google.com/o/oauth2/v2/auth');
 
     await useAuthStore.getState().sendMagicLink('maker@example.test', 'cap-2');
@@ -421,5 +426,35 @@ describe('sign-up capability and account deletion', () => {
     expect(cleanup).toHaveBeenCalledOnce();
     expect(useAuthStore.getState().status).toBe('signed-out');
     expect(useAuthStore.getState().user).toBeNull();
+  });
+
+  it('retries loadCapabilities after a transient failure and surfaces URL auth errors on init', async () => {
+    mockApi.getCapabilities.mockResolvedValueOnce({ ok: false, status: 502, code: 'SERVER_ERROR' } as never);
+    await useAuthStore.getState().loadCapabilities();
+    expect(useAuthStore.getState().capabilitiesLoaded).toBe(false);
+
+    await useAuthStore.getState().loadCapabilities();
+    expect(useAuthStore.getState().capabilitiesLoaded).toBe(true);
+    expect(mockApi.getCapabilities).toHaveBeenCalledTimes(2);
+
+    const { loc } = stubBrowserUrl('https://boxsmith.1pod.top/?error=access_denied#P=keep');
+    expect(readAuthErrorFromUrl()).toBe('Google sign-in was cancelled');
+    await useAuthStore.getState().init();
+    expect(useAuthStore.getState().authError).toBe('Google sign-in was cancelled');
+    expect(loc.search).toBe('');
+    expect(loc.hash).toBe('#P=keep');
+  });
+
+  it('keeps signed-in state if signOut fails with 500 and clears it on 401', async () => {
+    await useAuthStore.getState().signInWithPassword(user.email, 'Boxsmith1234');
+    mockApi.signOut.mockResolvedValueOnce({ ok: false, status: 500, code: 'SERVER_ERROR' } as never);
+    const failed = await useAuthStore.getState().signOut();
+    expect(failed.ok).toBe(false);
+    expect(useAuthStore.getState().status).toBe('signed-in');
+
+    mockApi.signOut.mockResolvedValueOnce({ ok: false, status: 401, code: 'UNAUTHORIZED' } as never);
+    const alreadyGone = await useAuthStore.getState().signOut();
+    expect(alreadyGone).toEqual({ ok: true });
+    expect(useAuthStore.getState().status).toBe('signed-out');
   });
 });

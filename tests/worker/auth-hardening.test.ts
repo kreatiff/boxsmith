@@ -285,3 +285,72 @@ describe('auth email without RESEND_API_KEY', () => {
     expect(await signUpRes.json()).toMatchObject({ code: 'EMAIL_NOT_CONFIGURED' });
   });
 });
+
+describe('Google OAuth & delete-user hardening', () => {
+  it('starts Google OAuth cleanly, validates callback origins, and redirects OAuth callback errors into the app', async () => {
+    const { env } = makeEnv({ GOOGLE_CLIENT_ID: 'gid', GOOGLE_CLIENT_SECRET: 'gsec' });
+
+    const startRes = await call(env, '/api/auth/sign-in/social', {
+      body: { provider: 'google', callbackURL: `${PROD}/?auth=1`, errorCallbackURL: `${PROD}/` },
+      ip: '203.0.113.60',
+    });
+    expect(startRes.status).toBe(200);
+    const { url } = (await startRes.json()) as { url: string };
+    const authUrl = new URL(url);
+    expect(authUrl.origin).toBe('https://accounts.google.com');
+    expect(authUrl.searchParams.get('redirect_uri')).toBe(`${PROD}/api/auth/callback/google`);
+    expect(authUrl.searchParams.get('scope')).toBe('email profile openid');
+
+    const badCb = await call(env, '/api/auth/sign-in/social', {
+      body: { provider: 'google', callbackURL: 'https://evil.example/' },
+      ip: '203.0.113.61',
+    });
+    expect(badCb.status).toBe(403);
+
+    // An OAuth callback failure (even without state) redirects back into Boxsmith rather than /api/auth/error.
+    const errCb = await call(env, '/api/auth/callback/google?error=access_denied', { ip: '203.0.113.62' });
+    expect(errCb.status).toBe(302);
+    const loc = errCb.headers.get('Location');
+    expect(loc).toBeTruthy();
+    const target = new URL(loc!, PROD);
+    expect(target.origin).toBe(PROD);
+    expect(target.pathname).toBe('/');
+    expect(target.searchParams.has('error')).toBe(true);
+  });
+
+  it('requires a fresh session when deleting a passwordless account and cascades D1 projects + box_versions', async () => {
+    const { env, d1 } = makeEnv();
+    const { cookie, userId } = await signUp(env, 'del@example.test', '203.0.113.70');
+
+    // Create a project and a box version for this user.
+    const projRes = await call(env, '/api/projects', {
+      cookie,
+      body: { doc: { app: 'boxsmith', format: 2, name: 'Keep', boxes: [{ id: 'b1', name: 'B1', quantity: 1, params: {} }] } },
+    });
+    expect(projRes.status).toBe(201);
+    const { id: pid } = (await projRes.json()) as { id: string };
+    expect(
+      (
+        await call(env, `/api/projects/${pid}/boxes/b1/versions`, {
+          cookie,
+          body: { kind: 'named', label: 'v1', params: {} },
+        })
+      ).status,
+    ).toBe(201);
+
+    // Age session past 24h freshAge: delete-user without password fails with SESSION_EXPIRED.
+    d1.sqlite
+      .prepare('UPDATE "session" SET "createdAt" = ? WHERE "userId" = ?')
+      .run(Date.now() - 48 * 3600 * 1000, userId);
+    const staleRes = await call(env, '/api/auth/delete-user', { cookie, body: {}, ip: '203.0.113.71' });
+    expect(staleRes.status).toBe(400);
+    expect(await staleRes.json()).toMatchObject({ code: 'SESSION_EXPIRED' });
+
+    // Restore fresh session timestamp: delete-user succeeds and cascades projects + box_versions.
+    d1.sqlite.prepare('UPDATE "session" SET "createdAt" = ? WHERE "userId" = ?').run(Date.now(), userId);
+    const okRes = await call(env, '/api/auth/delete-user', { cookie, body: {}, ip: '203.0.113.72' });
+    expect(okRes.status).toBe(200);
+    expect((d1.sqlite.prepare('SELECT count(*) AS n FROM "projects" WHERE "owner_id" = ?').get(userId) as { n: number }).n).toBe(0);
+    expect((d1.sqlite.prepare('SELECT count(*) AS n FROM "box_versions" WHERE "project_id" = ?').get(pid) as { n: number }).n).toBe(0);
+  });
+});

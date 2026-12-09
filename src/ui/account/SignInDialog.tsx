@@ -7,8 +7,19 @@ type View = 'signin' | 'signup' | 'reset';
 const hasStrongPassword = (p: string) => p.length >= 10 && /[A-Za-z]/.test(p) && /\d/.test(p);
 
 /** `message`: why the user is asked to sign in (e.g. to open a cloud project), shown above the form. */
-export function SignInDialog({ open, onClose, message }: { open: boolean; onClose: () => void; message?: string }) {
+export function SignInDialog({
+  open,
+  onClose,
+  message,
+  initialError,
+}: {
+  open: boolean;
+  onClose: () => void;
+  message?: string;
+  initialError?: string | null;
+}) {
   const status = useAuthStore((s) => s.status);
+  const capabilitiesLoaded = useAuthStore((s) => s.capabilitiesLoaded);
   const googleEnabled = useAuthStore((s) => s.googleEnabled);
   const emailEnabled = useAuthStore((s) => s.emailEnabled);
   const signUpEnabled = useAuthStore((s) => s.signUpEnabled);
@@ -39,15 +50,17 @@ export function SignInDialog({ open, onClose, message }: { open: boolean; onClos
       setMagicLink(false);
       setPassword('');
       setConfirm('');
+      setBusy(false);
       setError(null);
       setNeedsConfirmation(false);
       setNotice(null);
       setCaptchaToken(null);
       return;
     }
+    if (initialError) setError(initialError);
     void loadCapabilities();
     if (status === 'signed-in') onClose();
-  }, [open, status, onClose, loadCapabilities]);
+  }, [open, status, onClose, loadCapabilities, initialError]);
 
   useEffect(() => {
     if (!open) return;
@@ -133,10 +146,9 @@ export function SignInDialog({ open, onClose, message }: { open: boolean; onClos
   const handleGoogle = async () => {
     setError(null);
     setBusy(true);
-    try {
-      const res = await signInWithGoogle();
-      if (!res.ok) setError(res.message);
-    } finally {
+    const res = await signInWithGoogle();
+    if (!res.ok) {
+      setError(res.message);
       setBusy(false);
     }
   };
@@ -191,6 +203,15 @@ export function SignInDialog({ open, onClose, message }: { open: boolean; onClos
               </button>
             </div>
           </div>
+        ) : !capabilitiesLoaded ? (
+          <>
+            {error && (
+              <div className="auth-error" role="alert">
+                <span>{error}</span>
+              </div>
+            )}
+            <p className="auth-hint">Loading sign-in options…</p>
+          </>
         ) : (
           <>
             {(() => {

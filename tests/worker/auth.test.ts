@@ -33,9 +33,10 @@ describe('validatePasswordStrength', () => {
 });
 
 describe('worker auth and routing', () => {
-  it('returns /api/health status from D1', async () => {
+  it('returns /api/health status from D1 with no-store', async () => {
     const res = await worker.fetch(new Request('https://boxsmith.1pod.top/api/health'), makeEnv());
     expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
     expect(await res.json()).toEqual({ ok: true });
   });
 
@@ -47,6 +48,7 @@ describe('worker auth and routing', () => {
     });
     const res = await worker.fetch(new Request('https://boxsmith.1pod.top/api/auth/capabilities'), env);
     expect(res.status).toBe(200);
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
     expect(await res.json()).toEqual({
       enabled: true,
       google: true,
@@ -76,9 +78,10 @@ describe('worker auth and routing', () => {
     expect(await res.json()).toMatchObject({ code: 'AUTH_NOT_CONFIGURED' });
   });
 
-  it('rejects weak passwords before invoking Better Auth', async () => {
+  it('rejects weak passwords before invoking Better Auth and ignores mismatched field names', async () => {
     for (const [path, body] of [
       ['/api/auth/sign-up/email', { email: 'a@b.test', password: 'onlyletters' }],
+      ['/api/auth/sign-up/email', { email: 'a@b.test', password: 'onlyletters', newPassword: 'ValidPassword123' }],
       ['/api/auth/reset-password', { newPassword: '1234567890', token: 'tok' }],
       ['/api/auth/change-password', { currentPassword: 'Boxsmith123', newPassword: 'short1' }],
     ] as const) {

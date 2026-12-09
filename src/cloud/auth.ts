@@ -53,7 +53,7 @@ export function shouldInitAtStartup(): boolean {
   if (!CLOUD_ENABLED || typeof location === 'undefined') return false;
   if (currentRoute().kind === 'cloud') return true;
   const params = new URLSearchParams(location.search);
-  if (params.has('token') || params.has('reset') || params.has('auth')) return true;
+  if (params.has('token') || params.has('reset') || params.has('auth') || params.has('error')) return true;
   try {
     return localStorage.getItem(AUTH_HINT_KEY) === '1';
   } catch {
@@ -83,10 +83,10 @@ export const signInWithMagicLink = (email: string, callbackURL: string, captchaT
     body: JSON.stringify({ email, callbackURL }),
   }, captchaToken);
 
-export const signInWithGoogle = (callbackURL: string) =>
+export const signInWithGoogle = (callbackURL: string, errorCallbackURL?: string) =>
   api<{ url?: string; redirect?: boolean }>('/sign-in/social', {
     method: 'POST',
-    body: JSON.stringify({ provider: 'google', callbackURL }),
+    body: JSON.stringify(errorCallbackURL ? { provider: 'google', callbackURL, errorCallbackURL } : { provider: 'google', callbackURL }),
   });
 
 export const sendVerificationEmail = (email: string, callbackURL: string, captchaToken?: string) =>

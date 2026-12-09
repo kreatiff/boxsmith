@@ -21,6 +21,8 @@ function safeAvatarUrl(raw: unknown): string | null {
 export function AccountMenu() {
   const user = useAuthStore((s) => s.user);
   const status = useAuthStore((s) => s.status);
+  const authError = useAuthStore((s) => s.authError);
+  const clearAuthError = useAuthStore((s) => s.clearAuthError);
   const emailEnabled = useAuthStore((s) => s.emailEnabled);
   const signUpEnabled = useAuthStore((s) => s.signUpEnabled);
   const loadCapabilities = useAuthStore((s) => s.loadCapabilities);
@@ -33,9 +35,10 @@ export function AccountMenu() {
   const [signInOpen, setSignInOpen] = useState(false);
   const [projectsOpen, setProjectsOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
+  const [recoverDialogOpen, setRecoverDialogOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -59,10 +62,15 @@ export function AccountMenu() {
     else void loadCapabilities();
   }, [user, loadCapabilities]);
 
+  useEffect(() => {
+    if (status === 'recovering') setRecoverDialogOpen(true);
+  }, [status]);
+
   const closeSignInDialog = useCallback(() => {
     setSignInOpen(false);
+    clearAuthError();
     if (useSyncStore.getState().signIn) closeSignIn();
-  }, []);
+  }, [clearAuthError]);
 
   if (!CLOUD_ENABLED) return null;
 
@@ -110,10 +118,10 @@ export function AccountMenu() {
                 disabled={exporting}
                 onClick={() => {
                   setMenuOpen(false);
-                  setExportError(null);
+                  setActionError(null);
                   setExporting(true);
                   void downloadAllProjects()
-                    .catch((e) => setExportError(e instanceof Error ? e.message : 'Could not export projects'))
+                    .catch((e) => setActionError(e instanceof Error ? e.message : 'Could not export projects'))
                     .finally(() => setExporting(false));
                 }}
               >
@@ -136,7 +144,10 @@ export function AccountMenu() {
                 role="menuitem"
                 onClick={() => {
                   setMenuOpen(false);
-                  void signOut();
+                  setActionError(null);
+                  void signOut().then((res) => {
+                    if (!res.ok && res.code !== 'CANCELLED') setActionError(res.message);
+                  });
                 }}
               >
                 Sign out
@@ -156,24 +167,39 @@ export function AccountMenu() {
           )}
         </div>
       ) : (
-        <button type="button" className="ghost" onClick={() => setSignInOpen(true)}>
+        <button
+          type="button"
+          className="ghost"
+          onMouseEnter={() => void loadCapabilities()}
+          onFocus={() => void loadCapabilities()}
+          onClick={() => setSignInOpen(true)}
+        >
           Sign in
         </button>
       )}
 
-      <SignInDialog open={signInOpen || signInRequest !== null} message={signInRequest?.message} onClose={closeSignInDialog} />
+      <SignInDialog
+        open={signInOpen || signInRequest !== null || authError !== null}
+        message={signInRequest?.message}
+        initialError={authError}
+        onClose={closeSignInDialog}
+      />
       <ProjectsDialog open={projectsOpen} onClose={() => setProjectsOpen(false)} />
       <DeleteAccountDialog open={deleteOpen} onClose={() => setDeleteOpen(false)} />
-      {exportError && (
+      {actionError && (
         <div className="auth-error" role="alert">
-          <span>{exportError}</span>
+          <span>{actionError}</span>
+          <button type="button" className="auth-link" onClick={() => setActionError(null)}>
+            Dismiss
+          </button>
         </div>
       )}
       <NewPasswordDialog
-        open={recovering || changePasswordOpen}
-        mode={recovering ? 'recover' : 'change'}
-        title={recovering ? 'Set a new password' : 'Change password'}
+        open={recoverDialogOpen || changePasswordOpen}
+        mode={recoverDialogOpen ? 'recover' : 'change'}
+        title={recoverDialogOpen ? 'Set a new password' : 'Change password'}
         onClose={() => {
+          setRecoverDialogOpen(false);
           setChangePasswordOpen(false);
           if (recovering) {
             useAuthStore.setState((s) => ({ status: s.user ? 'signed-in' : 'signed-out', resetToken: null }));

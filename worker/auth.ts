@@ -19,6 +19,7 @@ export const RATE_LIMIT = {
     '/sign-in/magic-link': { window: 60, max: 3 },
     '/request-password-reset': { window: 60, max: 3 },
     '/send-verification-email': { window: 60, max: 3 },
+    '/sign-in/social': { window: 60, max: 20 },
   },
 } as const;
 
@@ -97,6 +98,7 @@ export function createAuth(env: WorkerEnv, requestUrl: string) {
     baseURL,
     basePath: '/api/auth',
     trustedOrigins: trustedOrigins(baseURL),
+    onAPIError: { errorURL: `${baseURL}/` },
     // Better Auth only turns its limiter on when NODE_ENV is 'production', which a Worker never sets.
     rateLimit: RATE_LIMIT,
     advanced: {

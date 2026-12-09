@@ -56,7 +56,11 @@ export function DeleteAccountDialog({ open, onClose }: { open: boolean; onClose:
     const res = await useAuthStore.getState().deleteAccount(password || undefined);
     setBusy(false);
     if (!res.ok) {
-      setError(res.message);
+      if (!showPassword && (res.code === 'SESSION_EXPIRED' || res.code === 'FRESH_SESSION_REQUIRED')) {
+        setError('For security, please sign out and sign back in with Google before deleting your account.');
+      } else {
+        setError(res.message);
+      }
       return;
     }
     onClose();
