@@ -21,7 +21,7 @@ export type Measurements = {
   dividers: null | { min: number; max: number; at: [number, number, number] };
   /** Highest point of the rim line. */
   top: number;
-  /** Stacking lip height and the depth of the recess under the walls, or null without a stacking lip. */
+  /** Stacking lip height (0 for recess-only boxes) and the depth of the recess under the walls, or null without a stacking lip. */
   lip: null | { height: number; recess: number };
 };
 

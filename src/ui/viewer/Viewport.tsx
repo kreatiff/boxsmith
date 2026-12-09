@@ -234,7 +234,12 @@ function DetailDims({ m, chainZ }: { m: Measurements; chainZ: number }) {
       )}
       <DimLabel minor at={[hw + 4, -hd - 4, 0]}>
         Wall {num(m.wall)} · Floor {num(m.floor)}
-        {m.lip && <> · Lip {num(m.lip.height)} · Recess {num(m.lip.recess)}</>} mm
+        {m.lip && (
+          <>
+            {m.lip.height > 0 && <> · Lip {num(m.lip.height)}</>}
+            {m.lip.recess > 0 && <> · Recess {num(m.lip.recess)}</>}
+          </>
+        )} mm
       </DimLabel>
     </>
   );

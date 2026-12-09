@@ -528,6 +528,87 @@ describe('stacking lip', () => {
       expect(r.stats.closedHeight).toBeCloseTo(30 + 2.5 + 0.8, 3);
     });
   });
+
+  describe('recess only (lip disabled)', () => {
+    const recessOnly = (recess = 1.5, clearance = 0.2): BoxParams['rim'] => ({ style: 'lip', size: 0, clearance, recess });
+    const toM = (pos: Float32Array, idx: Uint32Array) => m.Manifold.ofMesh(new m.Mesh({ numProp: 3, vertProperties: pos, triVerts: idx }));
+    const closedLid = (r: ReturnType<typeof buildBox>) => toM(r.lid!.positions, r.lid!.indices).rotate([180, 0, 0]).translate([-r.lid!.tx, r.lid!.ty, r.lid!.tz]);
+
+    it('builds a flat-topped box with a bottom recess and stacks cleanly onto a lip box', () => {
+      const lowerParams = make({ ...stackBase, rim: lip(0.2) });
+      const upperParams = make({ ...stackBase, rim: recessOnly(1.5) });
+      const r = buildBox(m, upperParams);
+      expect(r.stats.genus).toBe(0);
+      expect(r.stats.outer.h).toBeCloseTo(30, 3);
+      expect(r.dims.lip).toEqual({ height: 0, recess: 1.5 });
+
+      const lower = toManifold(lowerParams);
+      const upper = toManifold(upperParams);
+      expect(m.Manifold.intersection(lower, upper.translate([0, 0, 30])).volume()).toBeLessThan(0.5);
+      // Lowering it 0.3 mm collides wall-on-wall; shifting 1 mm sideways hits the lower box's lip tongue.
+      expect(m.Manifold.intersection(lower, upper.translate([0, 0, 29.7])).volume()).toBeGreaterThan(5);
+      expect(m.Manifold.intersection(lower, upper.translate([1, 0, 30])).volume()).toBeGreaterThan(0.5);
+    });
+
+    it('omits top-lip warnings while still clamping recess, floor, and bottom chamfer', () => {
+      const thinWall = derive(make({ ...stackBase, wallThickness: 1.6, floorThickness: 2, rim: recessOnly(1.5, 0.3) }));
+      const thinIds = thinWall.warnings.map((w) => w.id);
+      expect(thinIds).not.toContain('lip-gap');
+      expect(thinIds).not.toContain('lip-thin-wall');
+      expect(thinWall.rim).toMatchObject({ style: 'lip', size: 0, recess: 1.5 });
+
+      const clamped = derive(make({ ...stackBase, floorThickness: 1.5, rim: recessOnly(3) }));
+      expect(clamped.rim.recess).toBeCloseTo(1.1, 9);
+      expect(clamped.warnings.map((w) => w.id)).toContain('recess-clamped');
+      expect(clamped.warnings.map((w) => w.id)).not.toContain('lip-gap');
+
+      const thinFloor = derive(make({ ...stackBase, floorThickness: 0.6, rim: recessOnly(1.5) }));
+      expect(thinFloor.rim.style).toBe('flat');
+      expect(thinFloor.warnings.map((w) => w.id)).toContain('lip-floor-thin');
+
+      const chamfered = derive(make({ ...stackBase, bottomChamfer: 1.5, rim: recessOnly(1.5) }));
+      expect(chamfered.chamfer).toBeLessThan(chamfered.wall / 2);
+    });
+
+    it('treats size 0 with unset recess as a plain flat rim', () => {
+      const p = make({ ...stackBase, floorThickness: 0.6, rim: { style: 'lip', size: 0, clearance: 0.2 } });
+      const d = derive(p);
+      expect(d.rim).toEqual({ style: 'flat', size: 0, clearance: 0.2, recess: 0 });
+      expect(d.warnings.map((w) => w.id)).not.toContain('lip-floor-thin');
+      const r = buildBox(m, p);
+      expect(r.stats.genus).toBe(0);
+      expect(r.dims.lip).toBeNull();
+    });
+
+    it('supports friction and hinged lids using a locating rib instead of a lip groove', () => {
+      const frictionParams = make({ ...stackBase, rim: recessOnly(1.5), lid: { ...DEFAULT_PARAMS.lid, mode: 'friction', thickness: 1.2 } });
+      const d = derive(frictionParams);
+      expect(d.lid.lip).toBeNull();
+      expect(d.lid.ribH).toBeGreaterThan(0);
+      expect(d.warnings.map((w) => w.id)).not.toContain('lid-thick');
+
+      const fr = buildBox(m, frictionParams);
+      const frBox = toM(fr.positions, fr.indices);
+      const frLid = closedLid(fr);
+      expect(frLid.decompose().length).toBe(1);
+      expect(m.Manifold.intersection(frBox, frLid).volume()).toBeLessThan(0.5);
+      expect(m.Manifold.intersection(frBox, frLid.translate([1, 0, 0])).volume()).toBeGreaterThan(0.3);
+
+      const hingedParams = make({ ...stackBase, rim: recessOnly(1.5), lid: { ...DEFAULT_PARAMS.lid, mode: 'hinged', thickness: 1.2 } });
+      const hr = buildBox(m, hingedParams);
+      expect(hr.lid!.hinge).not.toBeNull();
+      const h = hr.lid!.hinge!;
+      const hBox = toM(hr.positions, hr.indices);
+      const hLid = closedLid(hr);
+      expect(hBox.decompose().length).toBe(1);
+      expect(hLid.decompose().length).toBe(1);
+      expect(m.Manifold.intersection(hBox, hLid).volume()).toBeLessThan(0.5);
+      for (const deg of [5, 45, 90, 170]) {
+        const open = hLid.translate([0, -h.y, -h.z]).rotate([-deg, 0, 0]).translate([0, h.y, h.z]);
+        expect(m.Manifold.intersection(hBox, open).volume(), `${deg}°`).toBeLessThan(0.5);
+      }
+    });
+  });
 });
 
 describe('design presets', () => {
@@ -1013,6 +1094,8 @@ describe('review fixes', () => {
     expect(parseParams(null)).toEqual(DEFAULT_PARAMS);
     expect(parseParams([1, 2])).toEqual(DEFAULT_PARAMS);
     expect(parseParams({ dividers: { x: { mode: 'positions', positions: [10, 'x', 30] } }, width: 80 }).width).toBe(80);
+    const recess = parseParams({ rim: { style: 'lip', size: 0, recess: 1.5 } });
+    expect(recess.rim).toMatchObject({ style: 'lip', size: 0, recess: 1.5 });
   });
 
   it('every design preset is free of warnings that are not about the design itself', () => {

@@ -19,6 +19,14 @@ type Props = {
 export function NumberField({ label, value, onChange, min, max, step = 0.1, unit = 'mm', hint }: Props) {
   const id = useId();
   const setInteracting = useBoxStore((s) => s.setInteracting);
+  const interactingRef = useRef(false);
+  const markInteracting = (v: boolean) => {
+    interactingRef.current = v;
+    setInteracting(v);
+  };
+  useEffect(() => () => {
+    if (interactingRef.current) setInteracting(false);
+  }, [setInteracting]);
   const [text, setText] = useState(fmt(value));
   useEffect(() => setText(fmt(value)), [value]);
   const scrub = useRef<{ x: number; v: number; moved: boolean } | null>(null);
@@ -47,17 +55,17 @@ export function NumberField({ label, value, onChange, min, max, step = 0.1, unit
             if (!s) return;
             const dx = e.clientX - s.x;
             if (!s.moved && Math.abs(dx) < 3) return;
-            if (!s.moved) setInteracting(true);
+            if (!s.moved) markInteracting(true);
             s.moved = true;
             onChange(clamp(round(s.v + Math.round(dx / 4) * step * (e.shiftKey ? 10 : 1), step), min, max));
           }}
           onPointerUp={() => {
-            if (scrub.current?.moved) setInteracting(false);
+            if (scrub.current?.moved) markInteracting(false);
             // keep `moved` until the click that follows, so a drag does not focus the input
             setTimeout(() => (scrub.current = null), 0);
           }}
           onPointerCancel={() => {
-            setInteracting(false);
+            markInteracting(false);
             scrub.current = null;
           }}
           onClick={(e) => scrub.current?.moved && e.preventDefault()}
@@ -95,11 +103,11 @@ export function NumberField({ label, value, onChange, min, max, step = 0.1, unit
         step={step}
         value={Math.min(max, Math.max(min, value))}
         style={{ '--pct': `${pct}%` } as CSSProperties}
-        onPointerDown={() => setInteracting(true)}
-        onPointerUp={() => setInteracting(false)}
-        onPointerCancel={() => setInteracting(false)}
-        onBlur={() => setInteracting(false)}
-        onKeyUp={() => setInteracting(false)}
+        onPointerDown={() => markInteracting(true)}
+        onPointerUp={() => markInteracting(false)}
+        onPointerCancel={() => markInteracting(false)}
+        onBlur={() => markInteracting(false)}
+        onKeyUp={() => markInteracting(false)}
         onChange={(e) => onChange(Number(e.target.value))}
       />
       {hint && <p className="hint">{hint}</p>}

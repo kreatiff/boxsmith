@@ -37,7 +37,7 @@ export function wallProfile(wall: number, chamfer: number, rim: RimSpec, arcStep
       const a = Math.PI / 2 - (i / arcSteps) * (Math.PI / 2);
       t(wall - r + r * Math.cos(a), -r + r * Math.sin(a));
     }
-  } else {
+  } else if (rim.style === 'bead') {
     // Bead: a circle of diameter `size` centred on the wall, overhanging both faces.
     const R = rim.size / 2;
     const alpha = Math.acos(Math.min(1, wall / (2 * R)));
@@ -48,24 +48,30 @@ export function wallProfile(wall: number, chamfer: number, rim: RimSpec, arcStep
       const a = a0 + (a1 - a0) * (i / n);
       t(wall / 2 + R * Math.cos(a), -R + R * Math.sin(a));
     }
-  }
-  if (rim.style === 'lip') {
-    // Tongue on the inner half of the wall top; groove on the underside of the inner half for the box below's tongue.
+  } else if (rim.style === 'lip') {
+    // Tongue on the inner half of the wall top (when L > 0); groove on the underside of the inner half for the box below's tongue.
     const L = rim.size;
-    const G = rim.recess || L;
+    const G = rim.recess ?? L;
     const c = rim.clearance ?? 0.2;
-    top.length = 0;
-    t(0, 0);
-    t(wall / 2 + c, 0);
-    t(wall / 2 + c, L);
-    t(wall - c, L);
-    t(wall - c, 0);
-    t(wall, 0);
-    const tail: ProfileVertex[] = [
-      { inset: wall, z: 'bottom', dz: G },
-      { inset: wall / 2, z: 'bottom', dz: G },
-      { inset: wall / 2, z: 'bottom', dz: 0 },
-    ];
+    if (L > 0) {
+      t(0, 0);
+      t(wall / 2 + c, 0);
+      t(wall / 2 + c, L);
+      t(wall - c, L);
+      t(wall - c, 0);
+      t(wall, 0);
+    } else {
+      t(0, 0);
+      t(wall, 0);
+    }
+    const tail: ProfileVertex[] =
+      G > 0
+        ? [
+            { inset: wall, z: 'bottom', dz: G },
+            { inset: wall / 2, z: 'bottom', dz: G },
+            { inset: wall / 2, z: 'bottom', dz: 0 },
+          ]
+        : [{ inset: wall, z: 'bottom', dz: 0 }];
     return dedupe([...base, ...top, ...tail]);
   }
   const tail: ProfileVertex[] = [{ inset: wall, z: 'bottom', dz: 0 }];
